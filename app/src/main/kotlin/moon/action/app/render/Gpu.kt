@@ -234,7 +234,9 @@ class DynamicMesh(private val engine: Engine, val vertexCount: Int, uvs: FloatAr
 
     /** Upload posed positions and (unnormalised) normals, xyz per vertex. */
     fun upload(pos: FloatArray, nrm: FloatArray) {
-        for (i in 0 until n) tangentQuatInto(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2], tan, i * 4)
+        moon.action.game.Workers.forRange(n) { from, to ->
+            for (i in from until to) tangentQuatInto(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2], tan, i * 4)
+        }
         val p = posRing[slot]; val t = tanRing[slot]
         slot = (slot + 1) % posRing.size
         p.clear(); t.clear()

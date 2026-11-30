@@ -302,8 +302,15 @@ object CpuSkin {
      */
     fun skin(positions: FloatArray, normals: FloatArray, joints: IntArray, weights: FloatArray, mats: FloatArray,
              outPos: FloatArray, outNrm: FloatArray, influences: Int = 4) {
-        val n = positions.size / 3
-        for (v in 0 until n) {
+        // Big meshes (imported models) are split across the worker pool.
+        moon.action.game.Workers.forRange(positions.size / 3) { from, to ->
+            skinRange(positions, normals, joints, weights, mats, outPos, outNrm, influences, from, to)
+        }
+    }
+
+    fun skinRange(positions: FloatArray, normals: FloatArray, joints: IntArray, weights: FloatArray, mats: FloatArray,
+                  outPos: FloatArray, outNrm: FloatArray, influences: Int, from: Int, to: Int) {
+        for (v in from until to) {
             val px = positions[v * 3]; val py = positions[v * 3 + 1]; val pz = positions[v * 3 + 2]
             val nx = normals[v * 3]; val ny = normals[v * 3 + 1]; val nz = normals[v * 3 + 2]
             var ox = 0f; var oy = 0f; var oz = 0f; var mx = 0f; var my = 0f; var mz = 0f
