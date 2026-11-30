@@ -114,15 +114,15 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifie
 
 @Composable
 fun ElementBadge(e: Element) {
-    Box(Modifier.clip(CircleShape).background(elementColor(e).copy(alpha = 0.85f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-        Text(Lang.element(e), color = Color.Black.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    Box(Modifier.clip(CircleShape).background(elementColor(e).copy(alpha = 0.85f)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Text(Lang.element(e), color = Color.Black.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 fun RarityBadge(r: Rarity) {
     Box(Modifier.clip(RoundedCornerShape(5.dp)).background(rarityColor(r)).padding(horizontal = 5.dp, vertical = 1.dp)) {
-        Text(r.label, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black)
+        Text(r.label, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
     }
 }
 
