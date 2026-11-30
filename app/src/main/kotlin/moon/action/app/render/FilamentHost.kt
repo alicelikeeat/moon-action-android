@@ -19,10 +19,6 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
-import com.google.android.filament.gltfio.AssetLoader
-import com.google.android.filament.gltfio.Gltfio
-import com.google.android.filament.gltfio.ResourceLoader
-import com.google.android.filament.gltfio.UbershaderProvider
 import moon.action.game.math.Vec3
 import moon.action.game.scene.Scene
 import java.io.File
@@ -40,7 +36,7 @@ interface Stage3D {
  */
 class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     companion object {
-        init { Gltfio.init() }
+        init { com.google.android.filament.Filament.init() }
     }
 
     val engine: Engine = Engine.create(Engine.Backend.OPENGL)
@@ -55,10 +51,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     private val materials = Materials(context, engine)
     private val textures = TextureCache(engine)
     private val meshes = MeshCache(engine)
-    private val uber = UbershaderProvider(engine)
-    private val assetLoader = AssetLoader(engine, uber, EntityManager.get())
-    private val resourceLoader = ResourceLoader(engine)
-    private val sync = SceneSync(engine, fscene, materials, textures, meshes, assetLoader, resourceLoader, ::readModel)
+    private val sync = SceneSync(engine, fscene, materials, textures, meshes, ::readModel)
     private var uiHelper: UiHelper? = null
     private var displayHelper: DisplayHelper? = null
     private var swapChain: SwapChain? = null
@@ -190,10 +183,6 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
         meshes.destroy()
         textures.destroy()
         materials.destroy()
-        resourceLoader.destroy()
-        assetLoader.destroy()
-        uber.destroyMaterials()
-        uber.destroy()
         ibl?.let { engine.destroyIndirectLight(it) }
         skybox?.let { engine.destroySkybox(it) }
         engine.destroyEntity(sun)

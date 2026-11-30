@@ -8,10 +8,9 @@ import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene as FScene
 import com.google.android.filament.VertexBuffer
-import com.google.android.filament.gltfio.AssetLoader
-import com.google.android.filament.gltfio.FilamentAsset
-import com.google.android.filament.gltfio.ResourceLoader
 import moon.action.game.math.Mat4
+import moon.action.game.mesh.CpuSkin
+import moon.action.game.mesh.GltfModel
 import moon.action.game.math.Quat
 import moon.action.game.math.Vec3
 import moon.action.game.math.rotationQuat
@@ -24,7 +23,6 @@ import moon.action.game.scene.Renderable
 import moon.action.game.scene.Scene
 import java.io.File
 import java.nio.ByteBuffer
-import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -32,10 +30,10 @@ import kotlin.math.sqrt
 
 /**
  * Mirrors a game [Scene] onto Filament every frame: one renderable per mesh node (primitive per material slot, skinned
- * when the mesh has bones), dynamic particle buffers, and gltfio assets for imported models.
+ * posed on the CPU when the mesh has bones), dynamic particle buffers, and imported glTF models (also CPU-skinned).
  */
 class SceneSync(private val engine: Engine, private val fscene: FScene, private val mats: Materials, private val textures: TextureCache,
-                private val meshes: MeshCache, private val assetLoader: AssetLoader, private val resourceLoader: ResourceLoader,
+                private val meshes: MeshCache,
                 private val readModel: (String) -> ByteArray?) {
 
     private abstract inner class Binding {
@@ -55,18 +53,29 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         var fading = false
         var visible = true
         val boneCount = r.skin?.bones?.size ?: 0
-        val boneBuf: FloatBuffer? = if (boneCount > 0) direct(boneCount * 64).asFloatBuffer() else null
+        // Skinned meshes are posed on the CPU into a per-instance buffer (no GPU skinning variant: Filament's 256-bone
+        // skinning shaders fail to link on some GLES implementations).
+        val dyn: DynamicMesh? = if (boneCount > 0 && r.mesh.joints != null && r.mesh.weights != null)
+            DynamicMesh(engine, r.mesh.vertexCount, r.mesh.uvs, slots.map { r.mesh.slots[it]!! }) else null
+        val jointInts: IntArray? = dyn?.let { r.mesh.joints!!.let { j -> IntArray(j.size) { k -> j[k].toInt().coerceIn(0, boneCount - 1) } } }
+        val boneMats = FloatArray(maxOf(1, boneCount) * 16)
+        val outPos = if (dyn != null) FloatArray(r.mesh.positions.size) else FloatArray(0)
+        val outNrm = if (dyn != null) FloatArray(r.mesh.normals.size) else FloatArray(0)
 
         init {
             val b = RenderableManager.Builder(slots.size)
                 .boundingBox(Box(0f, 1f, 0f, 50f, 50f, 50f))
                 .culling(false).castShadows(false).receiveShadows(false)
             slots.forEachIndexed { i, s ->
-                val (off, count) = gpu.ranges[s]!!
-                b.geometry(i, RenderableManager.PrimitiveType.TRIANGLES, gpu.vb, gpu.ib, off, count)
+                if (dyn != null) {
+                    val (off, count) = dyn.ranges[i]
+                    b.geometry(i, RenderableManager.PrimitiveType.TRIANGLES, dyn.vb, dyn.ib, off, count)
+                } else {
+                    val (off, count) = gpu.ranges[s]!!
+                    b.geometry(i, RenderableManager.PrimitiveType.TRIANGLES, gpu.vb, gpu.ib, off, count)
+                }
                 b.material(i, instances[i])
             }
-            if (boneCount > 0) b.skinning(boneCount)
             if (materials.any { it.kind == MatKind.ADD || it.kind == MatKind.ALPHA || it.kind == MatKind.BEAM || it.kind == MatKind.RIM }) b.priority(5)
             b.build(engine, entity)
             engine.transformManager.create(entity)
@@ -106,16 +115,14 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             if (materials.any { it.kind == MatKind.TOON }) fading = wantFade
             lastOpacity = op
             val skin = r.skin
-            val buf = boneBuf
-            if (skin != null && buf != null) {
+            if (skin != null && dyn != null) {
                 val meshInv = node.worldMatrix.inverse()
-                buf.clear()
                 for (k in 0 until boneCount) {
-                    val m = meshInv * skin.bones[k].worldMatrix * skin.inverseBind[k]
-                    for (v in m.m) buf.put(v.toFloat())
+                    val m = (meshInv * skin.bones[k].worldMatrix * skin.inverseBind[k]).m
+                    for (c in 0 until 16) boneMats[k * 16 + c] = m[c].toFloat()
                 }
-                buf.flip()
-                rm.setBonesAsMatrices(inst, buf, boneCount, 0)
+                CpuSkin.skin(r.mesh.positions, r.mesh.normals, jointInts!!, r.mesh.weights!!, boneMats, outPos, outNrm)
+                dyn.upload(outPos, outNrm)
             }
         }
 
@@ -124,6 +131,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             engine.destroyEntity(entity)
             for (mi in instances) engine.destroyMaterialInstance(mi)
             for (mi in fadeInstances) if (mi != null) engine.destroyMaterialInstance(mi)
+            dyn?.destroy()
             EntityManager.get().destroy(entity)
         }
     }
@@ -218,10 +226,17 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         }
     }
 
+    /** Imported glTF model: parsed in Kotlin, drawn with the cel material, skinned on the CPU every frame. */
     private inner class ModelBindingImpl(node: Node, val r: Renderable.Model) : Binding() {
-        var asset: FilamentAsset? = null
-        var joints = IntArray(0)
+        var model: GltfModel? = null
         var look: GltfLook? = null
+        val meshesOut = ArrayList<DynamicMesh>()
+        val partEntities = ArrayList<Int>()
+        var outPos: Array<FloatArray> = emptyArray()
+        var outNrm: Array<FloatArray> = emptyArray()
+        var jointMats: Array<FloatArray> = emptyArray()
+        var visible = true
+        var posedOnce = false
 
         init {
             load(r.binding)
@@ -231,87 +246,78 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         private fun load(b: ModelBinding) {
             try {
                 val bytes = readModel(r.path) ?: run { b.failed = true; return }
-                val buf = direct(bytes.size).put(bytes).also { it.flip() }
-                val a = assetLoader.createAsset(buf) ?: run { b.failed = true; return }
-                // External resources of .gltf files (buffers / textures next to the model).
-                val dir = File(r.path).parentFile
-                for (uri in a.resourceUris) {
+                val dir = File(r.path).parent ?: ""
+                val m = GltfModel.parse(bytes) { uri ->
                     val f = File(dir, uri)
-                    val data = if (f.exists()) f.readBytes() else readModel(File(File(r.path).parent ?: "", uri).path)
-                    if (data != null) resourceLoader.addResourceData(uri, direct(data.size).put(data).also { it.flip() })
+                    if (f.exists()) f.readBytes() else readModel(File(dir, uri).path)
                 }
-                resourceLoader.loadResources(a)
-                a.releaseSourceData()
-                // Draw with the game's cel material (gltfio ubershaders are heavy and fail on some GPUs).
-                look = GltfLook(engine, mats, textures.get(moon.action.game.scene.Tex.NONE)).also { it.apply(a, it.parse(bytes, r.path)) }
-                fscene.addEntities(a.entities)
-                asset = a
-                val tm = engine.transformManager
-                val ents = a.entities
-                joints = ents
-                val index = HashMap<Int, Int>()
-                ents.forEachIndexed { i, e -> index[e] = i }
-                val names = ArrayList<String>()
-                val parents = IntArray(ents.size)
-                val rt = ArrayList<Vec3>(); val rr = ArrayList<Quat>(); val rs = ArrayList<Vec3>()
-                val tmp = FloatArray(16)
-                ents.forEachIndexed { i, e ->
-                    names += a.getName(e) ?: ""
-                    val ti = tm.getInstance(e)
-                    if (ti == 0) {
-                        parents[i] = -1
-                        rt += Vec3.ZERO; rr += Quat.IDENTITY; rs += Vec3.ONE
-                        return@forEachIndexed
-                    }
-                    parents[i] = index[tm.getParent(ti)] ?: -1
-                    tm.getTransform(ti, tmp)
-                    val m = Mat4(DoubleArray(16) { tmp[it].toDouble() })
-                    rt += m.translation
-                    rs += Vec3(Vec3(m[0, 0], m[1, 0], m[2, 0]).length, Vec3(m[0, 1], m[1, 1], m[2, 1]).length, Vec3(m[0, 2], m[1, 2], m[2, 2]).length)
-                    rr += m.rotationQuat()
+                if (m.parts.isEmpty()) { b.failed = true; return }
+                val lk = GltfLook(engine, mats, textures.get(moon.action.game.scene.Tex.NONE))
+                look = lk
+                val rm = engine.renderableManager
+                for (p in m.parts) {
+                    val dm = DynamicMesh(engine, p.vertexCount, p.uvs, listOf(p.indices))
+                    meshesOut += dm
+                    val e = EntityManager.get().create()
+                    val (off, count) = dm.ranges[0]
+                    RenderableManager.Builder(1).boundingBox(Box(0f, 1f, 0f, 50f, 50f, 50f))
+                        .culling(false).castShadows(false).receiveShadows(false)
+                        .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, dm.vb, dm.ib, off, count)
+                        .material(0, lk.instanceFor(m.materials.getOrNull(p.material)))
+                        .build(engine, e)
+                    engine.transformManager.create(e)
+                    fscene.addEntity(e)
+                    partEntities += e
                 }
-                val box = a.boundingBox
-                val c = box.center; val h = box.halfExtent
-                b.jointNames = names
-                b.jointParents = parents
-                b.restTranslation = rt; b.restRotation = rr; b.restScale = rs
-                b.boundsMin = Vec3((c[0] - h[0]).toDouble(), (c[1] - h[1]).toDouble(), (c[2] - h[2]).toDouble())
-                b.boundsMax = Vec3((c[0] + h[0]).toDouble(), (c[1] + h[1]).toDouble(), (c[2] + h[2]).toDouble())
+                outPos = Array(m.parts.size) { FloatArray(m.parts[it].positions.size) }
+                outNrm = Array(m.parts.size) { FloatArray(m.parts[it].normals.size) }
+                jointMats = Array(m.parts.size) { FloatArray(maxOf(1, m.parts[it].jointNodes?.size ?: 1) * 16) }
+                model = m
+                b.jointNames = m.nodeNames
+                b.jointParents = m.parents
+                b.restTranslation = m.restT; b.restRotation = m.restR; b.restScale = m.restS
+                val (mn, mx) = m.bounds()
+                b.boundsMin = mn; b.boundsMax = mx
                 b.loaded = true
             } catch (t: Throwable) {
+                android.util.Log.e("MoonAction", "model load failed: ${r.path}", t)
                 b.failed = true
             }
         }
 
         fun update(node: Node) {
-            val a = asset ?: return
-            val tm = engine.transformManager
-            tm.setTransform(tm.getInstance(a.root), node.worldMatrix.toFloatArray())
-            val b = r.binding
-            val pr = b.poseRotation
-            if (pr.isNotEmpty()) {
-                for (i in joints.indices) {
-                    val rot = pr.getOrNull(i) ?: continue
-                    val ti = tm.getInstance(joints[i])
-                    if (ti == 0) continue
-                    val t = b.poseTranslation.getOrNull(i) ?: b.restTranslation[i]
-                    tm.setTransform(ti, Mat4.trs(t, rot, b.restScale[i]).toFloatArray())
-                }
-                a.instance.animator.updateBoneMatrices()
-            }
+            val m = model ?: return
             val hidden = node.worldHidden || node.worldOpacity <= 0.01
             val rm = engine.renderableManager
-            for (e in a.renderableEntities) {
-                val ri = rm.getInstance(e)
-                if (ri != 0) rm.setLayerMask(ri, 0xFF, if (hidden) 0 else 0xFF)
+            if (hidden == visible) {
+                for (e in partEntities) rm.setLayerMask(rm.getInstance(e), 0xFF, if (hidden) 0 else 0xFF)
+                visible = !hidden
             }
+            if (hidden) return
+            val tm = engine.transformManager
+            val wm = node.worldMatrix.toFloatArray()
+            for (e in partEntities) tm.setTransform(tm.getInstance(e), wm)
+            val b = r.binding
+            val animated = b.poseRotation.isNotEmpty()
+            if (!animated && posedOnce) return
+            val world = m.worldMatrices(if (animated) b.poseTranslation else null, if (animated) b.poseRotation else null)
+            m.parts.forEachIndexed { i, p ->
+                if (p.skinned) {
+                    CpuSkin.jointMatrices(p, world, jointMats[i])
+                    CpuSkin.skin(p.positions, p.normals, p.joints!!, p.weights!!, jointMats[i], outPos[i], outNrm[i])
+                } else CpuSkin.pose(m, p, world, outPos[i], outNrm[i])
+                meshesOut[i].upload(outPos[i], outNrm[i])
+            }
+            posedOnce = true
         }
 
         override fun destroy() {
-            asset?.let {
-                fscene.removeEntities(it.entities)
-                assetLoader.destroyAsset(it)
+            for (e in partEntities) {
+                fscene.removeEntity(e)
+                engine.destroyEntity(e)
+                EntityManager.get().destroy(e)
             }
+            for (d in meshesOut) d.destroy()
             look?.destroy()
             EntityManager.get().destroy(entity)
         }

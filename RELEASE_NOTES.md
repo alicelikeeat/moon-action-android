@@ -1,4 +1,10 @@
-# Moon Action Android 1.0.1
+# Moon Action Android 1.0.2
+
+- 修复：启动即崩溃（部分 GLES 驱动 / 模拟器无法编译 Filament 的 GPU 蒙皮着色器）。角色骨骼动画改为 CPU 蒙皮，所有设备通用。
+- Fix: crash on launch (some GLES drivers / emulators cannot link Filament's GPU skinning shaders). Character skinning now runs on the CPU and works on every device.
+- 导入模型改用自研 glTF 读取器（不再依赖 gltfio），安装包更小。 / Imported models load through a built-in glTF reader (gltfio removed), so the APK is smaller.
+
+## 1.0.1
 
 - 修复：部分 GPU 上导入 / 内置 3D 模型（塞拉、岚）启动即崩溃。导入模型改用游戏自己的卡通材质，更轻、风格统一。
 - Fix: crash on launch on some GPUs with the bundled / imported 3D models (Sera, Lan). Imported models now use the game's own cel material — lighter and consistent with the toon look.

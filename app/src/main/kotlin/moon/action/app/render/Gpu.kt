@@ -75,7 +75,8 @@ class GpuMesh(engine: Engine, val data: MeshData) {
     val ib: IndexBuffer
     /** slot → (offset, count) into the index buffer */
     val ranges = LinkedHashMap<Int, Pair<Int, Int>>()
-    val skinned = data.joints != null
+    // Skinned meshes are posed on the CPU (DynamicMesh); the shared buffer never carries bone attributes.
+    val skinned = false
     var lastUsed = 0L
 
     init {
@@ -192,5 +193,95 @@ class MeshCache(private val engine: Engine) {
     fun destroy() {
         for (m in map.values) m.destroy(engine)
         map.clear()
+    }
+}
+
+/**
+ * Per-instance vertex buffer whose positions / normals are rewritten every frame (CPU skinning). Uses a ring of upload
+ * buffers because Filament reads them asynchronously on its render thread.
+ */
+class DynamicMesh(private val engine: Engine, val vertexCount: Int, uvs: FloatArray?, slots: List<IntArray>) {
+    val vb: VertexBuffer = VertexBuffer.Builder().vertexCount(maxOf(1, vertexCount)).bufferCount(3)
+        .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3, 0, 12)
+        .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4, 0, 16)
+        .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2, 0, 8)
+        .build(engine)
+    val ib: IndexBuffer
+    /** primitive i → (offset, count) */
+    val ranges = ArrayList<Pair<Int, Int>>()
+    private val n = maxOf(1, vertexCount)
+    private val posRing = Array(3) { direct(n * 12) }
+    private val tanRing = Array(3) { direct(n * 16) }
+    private val tan = FloatArray(n * 4)
+    private var slot = 0
+
+    init {
+        val uv = direct(n * 8)
+        if (uvs != null && uvs.size >= n * 2) uv.asFloatBuffer().put(uvs, 0, n * 2) else uv.asFloatBuffer().put(FloatArray(n * 2))
+        vb.setBufferAt(engine, 2, uv)
+        var total = 0
+        for (s in slots) total += s.size
+        val ibuf = direct(maxOf(3, total) * 4)
+        val ints = ibuf.asIntBuffer()
+        var off = 0
+        for (s in slots) { ranges += off to s.size; ints.put(s); off += s.size }
+        if (total == 0) ints.put(intArrayOf(0, 0, 0))
+        ib = IndexBuffer.Builder().indexCount(maxOf(3, total)).bufferType(IndexBuffer.Builder.IndexType.UINT).build(engine)
+        ib.setBuffer(engine, ibuf)
+        val zeros = FloatArray(n * 3)
+        upload(zeros, zeros.copyOf().also { for (i in 0 until n) it[i * 3 + 2] = 1f })
+    }
+
+    /** Upload posed positions and (unnormalised) normals, xyz per vertex. */
+    fun upload(pos: FloatArray, nrm: FloatArray) {
+        for (i in 0 until n) tangentQuatInto(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2], tan, i * 4)
+        val p = posRing[slot]; val t = tanRing[slot]
+        slot = (slot + 1) % posRing.size
+        p.clear(); t.clear()
+        p.asFloatBuffer().put(pos, 0, n * 3)
+        t.asFloatBuffer().put(tan, 0, n * 4)
+        vb.setBufferAt(engine, 0, p)
+        vb.setBufferAt(engine, 1, t)
+    }
+
+    fun destroy() {
+        engine.destroyVertexBuffer(vb)
+        engine.destroyIndexBuffer(ib)
+    }
+
+    companion object {
+        /** Allocation-free version of [GpuMesh.tangentQuat]. */
+        fun tangentQuatInto(nx0: Float, ny0: Float, nz0: Float, out: FloatArray, o: Int) {
+            var l = sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
+            if (l < 1e-8f) { out[o] = 0f; out[o + 1] = 0f; out[o + 2] = 0f; out[o + 3] = 1f; return }
+            val nx = nx0 / l; val ny = ny0 / l; val nz = nz0 / l
+            // t = normalize(ref × n), ref = up unless n is (nearly) vertical.
+            var tx: Float; var ty: Float; var tz: Float
+            if (abs(ny) < 0.99f) { tx = nz; ty = 0f; tz = -nx } else { tx = 0f; ty = -nz; tz = ny }
+            l = sqrt(tx * tx + ty * ty + tz * tz).coerceAtLeast(1e-8f)
+            tx /= l; ty /= l; tz /= l
+            val bx = ny * tz - nz * ty; val by = nz * tx - nx * tz; val bz = nx * ty - ny * tx
+            val m00 = tx; val m10 = ty; val m20 = tz
+            val m01 = bx; val m11 = by; val m21 = bz
+            val m02 = nx; val m12 = ny; val m22 = nz
+            val tr = m00 + m11 + m22
+            var qx: Float; var qy: Float; var qz: Float; var qw: Float
+            if (tr > 0) {
+                val s = sqrt(tr + 1f) * 2
+                qw = 0.25f * s; qx = (m21 - m12) / s; qy = (m02 - m20) / s; qz = (m10 - m01) / s
+            } else if (m00 > m11 && m00 > m22) {
+                val s = sqrt(1f + m00 - m11 - m22) * 2
+                qw = (m21 - m12) / s; qx = 0.25f * s; qy = (m01 + m10) / s; qz = (m02 + m20) / s
+            } else if (m11 > m22) {
+                val s = sqrt(1f + m11 - m00 - m22) * 2
+                qw = (m02 - m20) / s; qx = (m01 + m10) / s; qy = 0.25f * s; qz = (m12 + m21) / s
+            } else {
+                val s = sqrt(1f + m22 - m00 - m11) * 2
+                qw = (m10 - m01) / s; qx = (m02 + m20) / s; qy = (m12 + m21) / s; qz = 0.25f * s
+            }
+            if (qw < 0) { qx = -qx; qy = -qy; qz = -qz; qw = -qw }
+            if (qw < 1e-4f) qw = 1e-4f
+            out[o] = qx; out[o + 1] = qy; out[o + 2] = qz; out[o + 3] = qw
+        }
     }
 }
