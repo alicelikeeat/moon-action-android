@@ -252,8 +252,10 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 val lk = GltfLook(engine, mats, textures.get(moon.action.game.scene.Tex.NONE))
                 look = lk
                 for (p in m.parts) {
-                    // Textures are uploaded top row first, which matches glTF's top-left UV origin: no flip needed.
-                    val dm = DynamicMesh(engine, p.vertexCount, p.uvs, listOf(p.indices))
+                    // glTF puts the UV origin at the image's top-left; Filament samples uploaded images bottom-up (gltfio
+                    // flips too). Verified against the emulator: without the flip the texture comes out as a mosaic.
+                    val uv = p.uvs?.let { u -> FloatArray(u.size) { k -> if (k % 2 == 1) 1f - u[k] else u[k] } }
+                    val dm = DynamicMesh(engine, p.vertexCount, uv, listOf(p.indices))
                     meshesOut += dm
                     val e = EntityManager.get().create()
                     val (off, count) = dm.ranges[0]
