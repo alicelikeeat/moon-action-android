@@ -146,13 +146,19 @@ fun BattleScreen(app: AppState, route: Route.Battle) {
                 modifier = Modifier.offset(w * p.x.toFloat() - 60.dp, h * p.y.toFloat() - 16.dp - rise.dp).width(120.dp).scale(pop).graphicsLayer { alpha = fade },
                 textAlign = TextAlign.Center, maxLines = 1)
         }
-        for (b in ov.banners.takeLast(2)) {
+        // One banner at a time (a newer one replaces the old); long names shrink to stay on one line.
+        ov.banners.lastOrNull()?.let { b ->
             val age = (now - b.born).toFloat()
             val a = if (age < 0.18f) age / 0.18f else if (age < 0.98f) 1f else (1f - (age - 0.98f) / 0.3f).coerceIn(0f, 1f)
             val sc = if (age < 0.18f) 1.3f - 0.3f * (age / 0.18f) else 1f
-            Text(b.text, color = b.color.compose(), fontSize = b.size.sp, fontWeight = FontWeight.Bold, letterSpacing = (if (Lang.zh) 3 else 6).sp,
+            val spacing = if (Lang.zh) 3f else 4f
+            // Rough width: ~0.62 em per Latin glyph (1 em for CJK) plus letter spacing; fit within the screen minus margins.
+            val em = if (Lang.zh) 1f else 0.62f
+            val fit = ((w.value - 32f) / (b.text.length * (b.size.toFloat() * em + spacing))).coerceAtMost(1f)
+            Text(b.text, color = b.color.compose(), fontSize = (b.size * fit).sp, fontWeight = FontWeight.Bold, letterSpacing = (spacing * fit).sp,
                 style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.7f), Offset(0f, 0f), 12f)),
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().offset(y = h * 0.36f - 20.dp).scale(sc).graphicsLayer { alpha = a })
+                maxLines = 1, softWrap = false,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).offset(y = h * 0.36f - 20.dp).scale(sc).graphicsLayer { alpha = a })
         }
         // Warning "!" over the player + what to do
         if (warn.visible) {
