@@ -1,0 +1,81 @@
+name: Build APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FILAMENT_VERSION: "1.56.0"
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Rules engine tests
+        run: ./gradlew :core:test --no-daemon
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-test-reports
+          path: core/build/reports/tests
+
+  apk:
+    runs-on: ubuntu-latest
+    needs: core-tests
+    if: hashFiles('app/build.gradle.kts') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Filament material compiler
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/filament.tgz" "https://github.com/google/filament/releases/download/v${FILAMENT_VERSION}/filament-v${FILAMENT_VERSION}-linux.tgz"
+          tar xzf "$RUNNER_TEMP/filament.tgz" -C "$RUNNER_TEMP" filament/bin/matc
+          echo "MATC=$RUNNER_TEMP/filament/bin/matc" >> "$GITHUB_ENV"
+      - name: Compile materials
+        run: |
+          mkdir -p app/src/main/assets/materials
+          for m in app/src/main/materials/*.mat; do
+            n=$(basename "$m" .mat)
+            "$MATC" -p mobile -a opengl -o "app/src/main/assets/materials/$n.filamat" "$m"
+          done
+          ls -la app/src/main/assets/materials
+      - name: Build APK
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk out/MoonAction.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoonAction-apk
+          path: out/MoonAction.apk
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -E 'versionName *=' app/build.gradle.kts | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          TAG="android-v${VERSION}"
+          if [ -f RELEASE_NOTES.md ]; then cp RELEASE_NOTES.md "$RUNNER_TEMP/release_body.md"; else echo "Moon Action Android ${VERSION}" > "$RUNNER_TEMP/release_body.md"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/MoonAction.apk --clobber
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release_body.md"
+          else
+            gh release create "$TAG" out/MoonAction.apk --title "Moon Action Android ${VERSION}" --notes-file "$RUNNER_TEMP/release_body.md" --target "$GITHUB_SHA"
+          fi
