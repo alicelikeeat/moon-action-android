@@ -1,0 +1,22 @@
+material {
+    name : fx_add,
+    shadingModel : unlit,
+    requires : [ uv0 ],
+    parameters : [
+        { type : float4, name : color },
+        { type : float, name : opacity },
+        { type : sampler2d, name : tex }
+    ],
+    blending : add,
+    depthWrite : false,
+    doubleSided : true
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 t = texture(materialParams_tex, getUV0());
+        float a = materialParams.color.a * materialParams.opacity * t.a;
+        material.baseColor = vec4(materialParams.color.rgb * a, a);
+    }
+}

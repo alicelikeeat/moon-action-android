@@ -1,0 +1,36 @@
+material {
+    name : toon,
+    shadingModel : lit,
+    customSurfaceShading : true,
+    requires : [ uv0 ],
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : emission },
+        { type : float, name : rim },
+        { type : float, name : opacity },
+        { type : float, name : uvScale },
+        { type : sampler2d, name : tex }
+    ],
+    blending : opaque
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 t = texture(materialParams_tex, getUV0() * materialParams.uvScale);
+        float a = materialParams.opacity;
+        material.baseColor = vec4(materialParams.baseColor * t.rgb * a, a);
+        material.roughness = 1.0;
+        material.metallic = 0.0;
+        material.reflectance = 0.0;
+        float r = 1.0 - max(0.0, dot(getWorldNormalVector(), getWorldViewVector()));
+        material.emissive = vec4((materialParams.emission + vec3(pow(r, 4.0) * 0.28 * materialParams.rim)) * a, 0.0);
+    }
+
+    vec3 surfaceShading(const MaterialInputs materialInputs, const ShadingData shadingData, const LightData lightData) {
+        // Two-band cel shading (same bands as the iOS lighting modifier).
+        float ndl = dot(shading_normal, lightData.l);
+        float band = 0.42 + 0.38 * smoothstep(0.02, 0.08, ndl) + 0.2 * smoothstep(0.6, 0.66, ndl);
+        return shadingData.diffuseColor * lightData.colorIntensity.rgb * (lightData.colorIntensity.w * band * lightData.attenuation * 0.31831);
+    }
+}

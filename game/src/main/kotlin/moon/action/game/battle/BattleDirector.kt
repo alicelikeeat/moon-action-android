@@ -186,7 +186,8 @@ class BattleDirector(
         val scale = if (realTime < slowUntil) 0.35 else 1.0
         setRates(scale)
         val ev = engine.advance(dt * scale)
-        ai.update(engine, ev)
+        applyCheats(ev)
+        if (!Cheats.freezeAI) ai.update(engine, ev)
         if (auto) autoAI.update(engine, ev)
         if (!auto) gesture.tick(realTime) { liveTouches[it] }?.let { perform(it) }
         handle(ev)
@@ -201,6 +202,16 @@ class BattleDirector(
         updateCombo()
         hud = HudState.of(engine)
         tickScene(dt)
+    }
+
+    private fun applyCheats(ev: MutableList<BattleEvent>) {
+        if (!Cheats.anyOn || engine.over) return
+        val me = engine.sides[0].current
+        if (Cheats.energy) engine.sides[0].ki = Tune.kiMax
+        if (Cheats.dodge) me.vanish = Tune.vanishMax
+        if (Cheats.god && !me.isKO) me.hp = me.maxHP
+        val foe = engine.sides[1].current
+        if (Cheats.oneHit && !foe.isKO && foe.hp < foe.maxHP) ev += engine.damage(foe.hp + 1, 1)
     }
 
     private fun tickScene(dt: Double) {

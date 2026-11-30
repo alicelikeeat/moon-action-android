@@ -1,0 +1,411 @@
+package moon.action.app.render
+
+import com.google.android.filament.Box
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.IndexBuffer
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.RenderableManager
+import com.google.android.filament.Scene as FScene
+import com.google.android.filament.VertexBuffer
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import moon.action.game.math.Mat4
+import moon.action.game.math.Quat
+import moon.action.game.math.Vec3
+import moon.action.game.math.rotationQuat
+import moon.action.game.scene.MatKind
+import moon.action.game.scene.Material
+import moon.action.game.scene.ModelBinding
+import moon.action.game.scene.Node
+import moon.action.game.scene.ParticleSystem
+import moon.action.game.scene.Renderable
+import moon.action.game.scene.Scene
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Mirrors a game [Scene] onto Filament every frame: one renderable per mesh node (primitive per material slot, skinned
+ * when the mesh has bones), dynamic particle buffers, and gltfio assets for imported models.
+ */
+class SceneSync(private val engine: Engine, private val fscene: FScene, private val mats: Materials, private val textures: TextureCache,
+                private val meshes: MeshCache, private val assetLoader: AssetLoader, private val resourceLoader: ResourceLoader,
+                private val readModel: (String) -> ByteArray?) {
+
+    private abstract inner class Binding {
+        val entity: Int = EntityManager.get().create()
+        var seen = 0L
+        abstract fun destroy()
+    }
+
+    private inner class MeshBinding(node: Node, val r: Renderable.Mesh) : Binding() {
+        val gpu = meshes.get(r.mesh)
+        val slots = gpu.ranges.keys.toList()
+        val materials = slots.map { r.materials[it] ?: r.materials.values.firstOrNull() ?: Material.toon(moon.action.game.math.Color4.WHITE) }
+        val instances: List<MaterialInstance> = materials.map { instanceFor(it, false) }
+        val fadeInstances = arrayOfNulls<MaterialInstance>(slots.size)
+        val versions = IntArray(slots.size) { -1 }
+        var lastOpacity = -1.0
+        var fading = false
+        var visible = true
+        val boneCount = r.skin?.bones?.size ?: 0
+        val boneBuf: FloatBuffer? = if (boneCount > 0) direct(boneCount * 64).asFloatBuffer() else null
+
+        init {
+            val b = RenderableManager.Builder(slots.size)
+                .boundingBox(Box(0f, 1f, 0f, 50f, 50f, 50f))
+                .culling(false).castShadows(false).receiveShadows(false)
+            slots.forEachIndexed { i, s ->
+                val (off, count) = gpu.ranges[s]!!
+                b.geometry(i, RenderableManager.PrimitiveType.TRIANGLES, gpu.vb, gpu.ib, off, count)
+                b.material(i, instances[i])
+            }
+            if (boneCount > 0) b.skinning(boneCount)
+            if (materials.any { it.kind == MatKind.ADD || it.kind == MatKind.ALPHA || it.kind == MatKind.BEAM || it.kind == MatKind.RIM }) b.priority(5)
+            b.build(engine, entity)
+            engine.transformManager.create(entity)
+            fscene.addEntity(entity)
+            update(node)
+        }
+
+        fun update(node: Node) {
+            meshes.get(r.mesh)
+            val rm = engine.renderableManager
+            val inst = rm.getInstance(entity)
+            val hidden = node.worldHidden || node.worldOpacity <= 0.01
+            val op = node.worldOpacity
+            // Outlines vanish on translucent copies (afterimages).
+            val outlineOnly = materials.all { it.kind == MatKind.OUTLINE }
+            val show = !hidden && !(outlineOnly && op < 0.99)
+            if (show != visible) {
+                rm.setLayerMask(inst, 0xFF, if (show) 0xFF else 0)
+                visible = show
+            }
+            if (!show) return
+            val tm = engine.transformManager
+            tm.setTransform(tm.getInstance(entity), node.worldMatrix.toFloatArray())
+            val wantFade = op < 0.99
+            for (i in slots.indices) {
+                val m = materials[i]
+                val fadeSwitch = m.kind == MatKind.TOON && wantFade != fading
+                if (m.version != versions[i] || op != lastOpacity || fadeSwitch) {
+                    versions[i] = m.version
+                    val mi = if (m.kind == MatKind.TOON && wantFade) {
+                        fadeInstances[i] ?: instanceFor(m, true).also { fadeInstances[i] = it }
+                    } else instances[i]
+                    apply(mi, m, op)
+                    if (fadeSwitch) rm.setMaterialInstanceAt(inst, i, mi)
+                }
+            }
+            if (materials.any { it.kind == MatKind.TOON }) fading = wantFade
+            lastOpacity = op
+            val skin = r.skin
+            val buf = boneBuf
+            if (skin != null && buf != null) {
+                val meshInv = node.worldMatrix.inverse()
+                buf.clear()
+                for (k in 0 until boneCount) {
+                    val m = meshInv * skin.bones[k].worldMatrix * skin.inverseBind[k]
+                    for (v in m.m) buf.put(v.toFloat())
+                }
+                buf.flip()
+                rm.setBonesAsMatrices(inst, buf, boneCount, 0)
+            }
+        }
+
+        override fun destroy() {
+            fscene.removeEntity(entity)
+            engine.destroyEntity(entity)
+            for (mi in instances) engine.destroyMaterialInstance(mi)
+            for (mi in fadeInstances) if (mi != null) engine.destroyMaterialInstance(mi)
+            EntityManager.get().destroy(entity)
+        }
+    }
+
+    private inner class ParticleBinding(node: Node, val ps: ParticleSystem) : Binding() {
+        val cap = ps.maxParticles
+        val vb: VertexBuffer = VertexBuffer.Builder().vertexCount(cap * 4).bufferCount(3)
+            .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3, 0, 12)
+            .attribute(VertexBuffer.VertexAttribute.UV0, 1, VertexBuffer.AttributeType.FLOAT2, 0, 8)
+            .attribute(VertexBuffer.VertexAttribute.COLOR, 2, VertexBuffer.AttributeType.FLOAT4, 0, 16)
+            .build(engine)
+        val ib: IndexBuffer = IndexBuffer.Builder().indexCount(cap * 6).bufferType(IndexBuffer.Builder.IndexType.UINT).build(engine)
+        val pos = direct(cap * 4 * 12)
+        val col = direct(cap * 4 * 16)
+        val mi: MaterialInstance = mats.get(if (ps.additive) "particle_add" else "particle_alpha").createInstance()
+
+        init {
+            val idx = direct(cap * 6 * 4)
+            for (q in 0 until cap) {
+                val b = q * 4
+                idx.putInt(b); idx.putInt(b + 1); idx.putInt(b + 2); idx.putInt(b); idx.putInt(b + 2); idx.putInt(b + 3)
+            }
+            idx.flip()
+            ib.setBuffer(engine, idx)
+            val uv = direct(cap * 4 * 8)
+            repeat(cap) { uv.putFloat(0f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(0f); uv.putFloat(0f); uv.putFloat(0f) }
+            uv.flip()
+            vb.setBufferAt(engine, 1, uv)
+            mi.setParameter("tex", textures.get(ps.tex), textures.clampSampler)
+            RenderableManager.Builder(1).boundingBox(Box(0f, 0f, 0f, 500f, 500f, 500f)).culling(false).castShadows(false).receiveShadows(false)
+                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 0).material(0, mi).priority(6).build(engine, entity)
+            fscene.addEntity(entity)
+            update(node)
+        }
+
+        fun update(node: Node) {
+            val quads = ps.quads()
+            val n = minOf(cap, quads.size)
+            val rm = engine.renderableManager
+            val inst = rm.getInstance(entity)
+            if (n == 0 || node.worldHidden) {
+                rm.setGeometryAt(inst, 0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 0)
+                return
+            }
+            pos.clear(); col.clear()
+            val op = node.worldOpacity
+            val cr = camRight; val cu = camUp; val cf = camForward
+            for (i in 0 until n) {
+                val q = quads[i]
+                var ax: Vec3
+                var ay: Vec3
+                val half = q.size / 2
+                if (q.stretchLen > 1e-4) {
+                    // Stretch along the screen-projected velocity.
+                    var d = q.stretchDir - cf * q.stretchDir.dot(cf)
+                    if (d.length < 1e-4) d = cr
+                    d = d.normalized()
+                    ax = d * (half + q.stretchLen / 2)
+                    ay = cf.cross(d).normalized() * (half * 0.5)
+                } else {
+                    val c = cos(q.angle); val s = sin(q.angle)
+                    ax = (cr * c + cu * s) * half
+                    ay = (cu * c - cr * s) * half
+                }
+                val p = q.center
+                fun put(v: Vec3) { pos.putFloat(v.x.toFloat()); pos.putFloat(v.y.toFloat()); pos.putFloat(v.z.toFloat()) }
+                put(p - ax - ay); put(p + ax - ay); put(p + ax + ay); put(p - ax + ay)
+                val r = lin(q.color.r); val g = lin(q.color.g); val b = lin(q.color.b); val a = (q.color.a * op).toFloat()
+                repeat(4) { col.putFloat(r); col.putFloat(g); col.putFloat(b); col.putFloat(a) }
+            }
+            pos.flip(); col.flip()
+            vb.setBufferAt(engine, 0, pos, 0, n * 4 * 12)
+            vb.setBufferAt(engine, 2, col, 0, n * 4 * 16)
+            rm.setGeometryAt(inst, 0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, n * 6)
+        }
+
+        override fun destroy() {
+            fscene.removeEntity(entity)
+            engine.destroyEntity(entity)
+            engine.destroyMaterialInstance(mi)
+            engine.destroyVertexBuffer(vb)
+            engine.destroyIndexBuffer(ib)
+            EntityManager.get().destroy(entity)
+        }
+    }
+
+    private inner class ModelBindingImpl(node: Node, val r: Renderable.Model) : Binding() {
+        var asset: FilamentAsset? = null
+        var joints = IntArray(0)
+
+        init {
+            load(r.binding)
+            update(node)
+        }
+
+        private fun load(b: ModelBinding) {
+            try {
+                val bytes = readModel(r.path) ?: run { b.failed = true; return }
+                val buf = direct(bytes.size).put(bytes).also { it.flip() }
+                val a = assetLoader.createAsset(buf) ?: run { b.failed = true; return }
+                // External resources of .gltf files (buffers / textures next to the model).
+                val dir = File(r.path).parentFile
+                for (uri in a.resourceUris) {
+                    val f = File(dir, uri)
+                    val data = if (f.exists()) f.readBytes() else readModel(File(File(r.path).parent ?: "", uri).path)
+                    if (data != null) resourceLoader.addResourceData(uri, direct(data.size).put(data).also { it.flip() })
+                }
+                resourceLoader.loadResources(a)
+                a.releaseSourceData()
+                fscene.addEntities(a.entities)
+                asset = a
+                val tm = engine.transformManager
+                val ents = a.entities
+                joints = ents
+                val index = HashMap<Int, Int>()
+                ents.forEachIndexed { i, e -> index[e] = i }
+                val names = ArrayList<String>()
+                val parents = IntArray(ents.size)
+                val rt = ArrayList<Vec3>(); val rr = ArrayList<Quat>(); val rs = ArrayList<Vec3>()
+                val tmp = FloatArray(16)
+                ents.forEachIndexed { i, e ->
+                    names += a.getName(e) ?: ""
+                    val ti = tm.getInstance(e)
+                    if (ti == 0) {
+                        parents[i] = -1
+                        rt += Vec3.ZERO; rr += Quat.IDENTITY; rs += Vec3.ONE
+                        return@forEachIndexed
+                    }
+                    parents[i] = index[tm.getParent(ti)] ?: -1
+                    tm.getTransform(ti, tmp)
+                    val m = Mat4(DoubleArray(16) { tmp[it].toDouble() })
+                    rt += m.translation
+                    rs += Vec3(Vec3(m[0, 0], m[1, 0], m[2, 0]).length, Vec3(m[0, 1], m[1, 1], m[2, 1]).length, Vec3(m[0, 2], m[1, 2], m[2, 2]).length)
+                    rr += m.rotationQuat()
+                }
+                val box = a.boundingBox
+                val c = box.center; val h = box.halfExtent
+                b.jointNames = names
+                b.jointParents = parents
+                b.restTranslation = rt; b.restRotation = rr; b.restScale = rs
+                b.boundsMin = Vec3((c[0] - h[0]).toDouble(), (c[1] - h[1]).toDouble(), (c[2] - h[2]).toDouble())
+                b.boundsMax = Vec3((c[0] + h[0]).toDouble(), (c[1] + h[1]).toDouble(), (c[2] + h[2]).toDouble())
+                b.loaded = true
+            } catch (t: Throwable) {
+                b.failed = true
+            }
+        }
+
+        fun update(node: Node) {
+            val a = asset ?: return
+            val tm = engine.transformManager
+            tm.setTransform(tm.getInstance(a.root), node.worldMatrix.toFloatArray())
+            val b = r.binding
+            val pr = b.poseRotation
+            if (pr.isNotEmpty()) {
+                for (i in joints.indices) {
+                    val rot = pr.getOrNull(i) ?: continue
+                    val ti = tm.getInstance(joints[i])
+                    if (ti == 0) continue
+                    val t = b.poseTranslation.getOrNull(i) ?: b.restTranslation[i]
+                    tm.setTransform(ti, Mat4.trs(t, rot, b.restScale[i]).toFloatArray())
+                }
+                a.instance.animator.updateBoneMatrices()
+            }
+            val hidden = node.worldHidden || node.worldOpacity <= 0.01
+            val rm = engine.renderableManager
+            for (e in a.renderableEntities) {
+                val ri = rm.getInstance(e)
+                if (ri != 0) rm.setLayerMask(ri, 0xFF, if (hidden) 0 else 0xFF)
+            }
+        }
+
+        override fun destroy() {
+            asset?.let {
+                fscene.removeEntities(it.entities)
+                assetLoader.destroyAsset(it)
+            }
+            EntityManager.get().destroy(entity)
+        }
+    }
+
+    private val bindings = HashMap<Node, Binding>()
+    private var frame = 0L
+    private var camRight = Vec3(1.0, 0.0, 0.0)
+    private var camUp = Vec3.UP
+    private var camForward = Vec3(0.0, 0.0, -1.0)
+    private var current: Scene? = null
+
+    private fun instanceFor(m: Material, fade: Boolean): MaterialInstance {
+        val name = when (m.kind) {
+            MatKind.TOON -> if (fade) "toon_fade" else "toon"
+            MatKind.OUTLINE -> "outline"
+            MatKind.ADD -> "fx_add"
+            MatKind.ALPHA -> "fx_alpha"
+            MatKind.UNLIT -> "unlit"
+            MatKind.BEAM, MatKind.RIM -> "beam"
+        }
+        val mi = mats.get(name).createInstance()
+        when (m.kind) {
+            MatKind.TOON, MatKind.ADD, MatKind.ALPHA, MatKind.UNLIT -> mi.setParameter("tex", textures.get(m.tex), textures.samplerFor(m.tex))
+            else -> {}
+        }
+        if (m.kind == MatKind.BEAM || m.kind == MatKind.RIM) {
+            mi.setParameter("power", if (m.kind == MatKind.RIM) 2.2f else 1.4f)
+            mi.setParameter("invert", if (m.kind == MatKind.RIM) 1f else 0f)
+        }
+        if (m.kind == MatKind.TOON) mi.setParameter("uvScale", m.uvScale.toFloat())
+        return mi
+    }
+
+    private fun apply(mi: MaterialInstance, m: Material, opacity: Double) {
+        val c = m.color
+        when (m.kind) {
+            MatKind.TOON -> {
+                mi.setParameter("baseColor", c.linR(), c.linG(), c.linB())
+                mi.setParameter("emission", m.emission.linR(), m.emission.linG(), m.emission.linB())
+                mi.setParameter("rim", if (m.rim) 1f else 0f)
+                mi.setParameter("opacity", opacity.toFloat().coerceIn(0f, 1f))
+            }
+            MatKind.OUTLINE -> mi.setParameter("color", c.linR(), c.linG(), c.linB())
+            MatKind.ADD, MatKind.ALPHA -> {
+                mi.setParameter("color", c.linR(), c.linG(), c.linB(), c.a.toFloat())
+                mi.setParameter("opacity", opacity.toFloat())
+            }
+            MatKind.UNLIT -> mi.setParameter("color", c.linR(), c.linG(), c.linB())
+            MatKind.BEAM, MatKind.RIM -> {
+                mi.setParameter("color", c.linR() * 2f, c.linG() * 2f, c.linB() * 2f)
+                mi.setParameter("opacity", (opacity * c.a).toFloat())
+            }
+        }
+    }
+
+    /** Sync the scene (call once per frame before rendering). */
+    fun sync(scene: Scene) {
+        if (current !== scene) {
+            clear()
+            current = scene
+        }
+        frame++
+        meshes.frame = frame
+        val cw = scene.camera.worldMatrix
+        camRight = cw.transformDir(Vec3(1.0, 0.0, 0.0)).normalized()
+        camUp = cw.transformDir(Vec3(0.0, 1.0, 0.0)).normalized()
+        camForward = cw.transformDir(Vec3(0.0, 0.0, -1.0)).normalized()
+        scene.root.visit { n ->
+            val r = n.renderable ?: return@visit
+            var b = bindings[n]
+            if (b != null && !matches(b, r)) { b.destroy(); bindings.remove(n); b = null }
+            if (b == null) {
+                b = when (r) {
+                    is Renderable.Mesh -> MeshBinding(n, r)
+                    is Renderable.Particles -> ParticleBinding(n, r.system)
+                    is Renderable.Model -> ModelBindingImpl(n, r)
+                }
+                bindings[n] = b
+            } else when (b) {
+                is MeshBinding -> b.update(n)
+                is ParticleBinding -> b.update(n)
+                is ModelBindingImpl -> b.update(n)
+            }
+            b.seen = frame
+        }
+        val gone = bindings.entries.filter { it.value.seen != frame }
+        for (e in gone) { e.value.destroy(); bindings.remove(e.key) }
+        if (frame % 300 == 0L) meshes.collect()
+    }
+
+    private fun matches(b: Binding, r: Renderable) = when (b) {
+        is MeshBinding -> b.r === r
+        is ParticleBinding -> r is Renderable.Particles && r.system === b.ps
+        is ModelBindingImpl -> b.r === r
+        else -> false
+    }
+
+    fun clear() {
+        for (b in bindings.values) b.destroy()
+        bindings.clear()
+    }
+
+    @Suppress("unused")
+    private fun len(x: Float, y: Float) = sqrt(x * x + y * y) + abs(0f)
+
+    @Suppress("unused")
+    private fun keep(b: ByteBuffer) = b
+}

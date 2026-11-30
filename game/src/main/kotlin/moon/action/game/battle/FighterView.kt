@@ -234,6 +234,13 @@ class FighterView(val def: VisualDef, val modelKey: String = def.id) {
         }
         val b = importedBinding
         if (b != null && b.loaded && retarget == null && importedBones == null) b.onLoaded?.invoke()
+        if (b != null && b.failed) {
+            // Unreadable model: fall back to the procedural fighter.
+            importedHolder?.removeFromParent()
+            importedHolder = null
+            importedBinding = null
+            buildMesh()
+        }
         retarget?.sync(::relative)
     }
 

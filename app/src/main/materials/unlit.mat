@@ -1,0 +1,19 @@
+material {
+    name : unlit,
+    shadingModel : unlit,
+    requires : [ uv0 ],
+    parameters : [
+        { type : float3, name : color },
+        { type : sampler2d, name : tex }
+    ],
+    blending : opaque,
+    doubleSided : true
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 t = texture(materialParams_tex, getUV0());
+        material.baseColor = vec4(materialParams.color * t.rgb, 1.0);
+    }
+}

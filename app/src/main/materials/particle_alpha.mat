@@ -1,0 +1,21 @@
+material {
+    name : particle_alpha,
+    shadingModel : unlit,
+    requires : [ uv0, color ],
+    parameters : [
+        { type : sampler2d, name : tex }
+    ],
+    blending : transparent,
+    depthWrite : false,
+    doubleSided : true
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 t = texture(materialParams_tex, getUV0());
+        vec4 c = getColor();
+        float a = c.a * t.a;
+        material.baseColor = vec4(c.rgb * a, a);
+    }
+}
