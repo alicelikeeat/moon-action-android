@@ -42,6 +42,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -106,9 +108,19 @@ fun BattleScreen(app: AppState, route: Route.Battle) {
         }
     }
     BackHandler { director.setPaused(!director.paused) }
-    @Suppress("UNUSED_VARIABLE") val frame = app.frame.longValue
+    // The HUD recomposes only when its values change (checked once per frame); the animated effects live in
+    // FxUnder / FxOver, the only parts that read the frame clock.
+    val hudKey = remember(director) { mutableStateOf(HudKey(director.hud, director.auto, director.paused)) }
+    LaunchedEffect(director) {
+        while (true) {
+            withFrameNanos { }
+            val k = HudKey(director.hud, director.auto, director.paused)
+            if (k != hudKey.value) hudKey.value = k
+        }
+    }
     val density = LocalDensity.current.density
-    val hud = director.hud
+    val key = hudKey.value
+    val hud = key.hud
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = maxWidth; val h = maxHeight
         // Gesture layer (under the HUD): swipe ↑ dash, ↓ back, ←/→ vanish, tap attack, hold charge.
@@ -125,91 +137,108 @@ fun BattleScreen(app: AppState, route: Route.Battle) {
             }
             true
         })
-        val ov = director.overlay
-        val now = director.wallTime
-        // Speed lines
-        if (now < ov.speedLinesUntil) SpeedLines(now)
-        // Warning edges
-        val warn = director.warning
-        if (warn.visible) {
-            val a = 0.35f + 0.35f * abs(sin(now * 18)).toFloat()
-            Box(Modifier.fillMaxSize().border(9.dp, Color(0xFFFF3B30).copy(alpha = a)))
-        }
-        // Popups (damage numbers / status), banners
-        for (p in ov.popups) {
-            val age = (now - p.born).toFloat()
-            val pop = if (age < 0.12f) 1.5f - 0.5f * (age / 0.12f) else 1f
-            val fade = if (age < 0.27f) 1f else (1f - (age - 0.27f) / 0.5f).coerceIn(0f, 1f)
-            val rise = if (age < 0.27f) 0f else (age - 0.27f) / 0.5f * 36f
-            Text(p.text, color = p.color.compose(), fontSize = (p.size * 1.25).sp, fontWeight = FontWeight.Black,
-                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
-                modifier = Modifier.offset(w * p.x.toFloat() - 60.dp, h * p.y.toFloat() - 16.dp - rise.dp).width(120.dp).scale(pop).graphicsLayer { alpha = fade },
-                textAlign = TextAlign.Center, maxLines = 1)
-        }
-        // One banner at a time (a newer one replaces the old); long names shrink to stay on one line.
-        ov.banners.lastOrNull()?.let { b ->
-            val age = (now - b.born).toFloat()
-            val a = if (age < 0.18f) age / 0.18f else if (age < 0.98f) 1f else (1f - (age - 0.98f) / 0.3f).coerceIn(0f, 1f)
-            val sc = if (age < 0.18f) 1.3f - 0.3f * (age / 0.18f) else 1f
-            val spacing = if (Lang.zh) 3f else 4f
-            // Rough width: ~0.62 em per Latin glyph (1 em for CJK) plus letter spacing; fit within the screen minus margins.
-            val em = if (Lang.zh) 1f else 0.62f
-            val fit = ((w.value - 32f) / (b.text.length * (b.size.toFloat() * em + spacing))).coerceAtMost(1f)
-            Text(b.text, color = b.color.compose(), fontSize = (b.size * fit).sp, fontWeight = FontWeight.Bold, letterSpacing = (spacing * fit).sp,
-                style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.7f), Offset(0f, 0f), 12f)),
-                maxLines = 1, softWrap = false,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).offset(y = h * 0.36f - 20.dp).scale(sc).graphicsLayer { alpha = a })
-        }
-        // Warning "!" over the player + what to do
-        if (warn.visible) {
-            val pulse = 1f + 0.2f * sin(now * 30).toFloat()
-            Text("!", color = Color(0xFFFF5A4A), fontSize = 58.sp, fontWeight = FontWeight.Black, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
-                modifier = Modifier.offset(w * warn.x.toFloat() - 12.dp, h * warn.y.toFloat() - 36.dp).scale(pulse))
-            Text(warn.hint, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().offset(y = h * warn.y.toFloat() + 30.dp))
-        }
-        // Combo counter
-        val c = director.combo
-        if (c.visible) {
-            val grow = ((now - c.grewAt) / 0.16).coerceIn(0.0, 1.0).toFloat()
-            Column(Modifier.align(Alignment.CenterEnd).padding(end = 14.dp).offset(y = (-70).dp).scale(1.35f - 0.35f * grow), horizontalAlignment = Alignment.End) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    OutlinedText("${c.hits}", 46.sp, if (c.mine) UI.accent else UI.hpEnemy)
-                    OutlinedText(" " + Lang.t("连击", "Combo"), 15.sp, weight = FontWeight.ExtraBold)
-                }
-                val k = ((100 - c.scale) / 70f).coerceIn(0f, 1f)
-                OutlinedText(Lang.t("伤害修正 ", "DMG ") + "${c.scale}%", 14.sp, lerpColor(Color.White, Color(0xFFFF5A4A), k), FontWeight.ExtraBold)
-            }
-        }
-        // Callouts (upper left)
-        Column(Modifier.safeDrawingPadding().padding(start = 12.dp, top = 132.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (cl in ov.callouts) {
-                val age = (now - cl.born).toFloat()
-                val a = if (age < 0.15f) age / 0.15f else if (age < 1.6f) 1f else (1f - (age - 1.6f) / 0.3f).coerceIn(0f, 1f)
-                Box(Modifier.offset(x = (if (age < 0.15f) -20f * (1 - age / 0.15f) else 0f).dp).graphicsLayer { alpha = a }
-                    .clip(RoundedCornerShape(4.dp)).background(Color(0x73000000)).border(1.dp, cl.color.compose().copy(alpha = 0.8f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)) {
-                    Text(cl.text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+        FxUnder(app, director, w, h)
         // HUD
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopHud(director, hud)
             Spacer(Modifier.weight(1f))
             BottomHud(director, hud)
         }
-        // Letterbox + flash
-        val lb by remember { mutableStateOf(0f) }
-        if (ov.letterbox || lb > 0) {
-            Box(Modifier.fillMaxWidth().height(70.dp).background(Color.Black).align(Alignment.TopCenter))
-            Box(Modifier.fillMaxWidth().height(70.dp).background(Color.Black).align(Alignment.BottomCenter))
-        }
-        if (ov.flash > 0.01) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = ov.flash.toFloat().coerceIn(0f, 1f))))
-        hud.clashBar?.let { ClashOverlay(it, hud.clashLocked, now) }
+        FxOver(app, director)
         if (hud.rushMode == HudState.RushMode.PICK || hud.rushMode == HudState.RushMode.GUESS) RushOverlay(director, hud)
-        if (director.paused) PauseOverlay(app, director)
+        if (key.paused) PauseOverlay(app, director)
     }
+}
+
+/** What the HUD shows; compared each frame so the HUD only recomposes on change. */
+private data class HudKey(val hud: HudState, val auto: Boolean, val paused: Boolean)
+
+/** Per-frame effects under the HUD: speed lines, warning edges, popups, banners, "!" warning, combo counter, callouts. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.FxUnder(app: AppState, director: BattleDirector, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp) {
+    @Suppress("UNUSED_VARIABLE") val frame = app.frame.longValue
+    val ov = director.overlay
+    val now = director.wallTime
+    // Speed lines
+    if (now < ov.speedLinesUntil) SpeedLines(now)
+    // Warning edges
+    val warn = director.warning
+    if (warn.visible) {
+        val a = 0.35f + 0.35f * abs(sin(now * 18)).toFloat()
+        Box(Modifier.fillMaxSize().border(9.dp, Color(0xFFFF3B30).copy(alpha = a)))
+    }
+    // Popups (damage numbers / status), banners
+    for (p in ov.popups) {
+        val age = (now - p.born).toFloat()
+        val pop = if (age < 0.12f) 1.5f - 0.5f * (age / 0.12f) else 1f
+        val fade = if (age < 0.27f) 1f else (1f - (age - 0.27f) / 0.5f).coerceIn(0f, 1f)
+        val rise = if (age < 0.27f) 0f else (age - 0.27f) / 0.5f * 36f
+        Text(p.text, color = p.color.compose(), fontSize = (p.size * 1.25).sp, fontWeight = FontWeight.Black,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
+            modifier = Modifier.offset(w * p.x.toFloat() - 60.dp, h * p.y.toFloat() - 16.dp - rise.dp).width(120.dp).scale(pop).graphicsLayer { alpha = fade },
+            textAlign = TextAlign.Center, maxLines = 1)
+    }
+    // One banner at a time (a newer one replaces the old); long names shrink to stay on one line.
+    ov.banners.lastOrNull()?.let { b ->
+        val age = (now - b.born).toFloat()
+        val a = if (age < 0.18f) age / 0.18f else if (age < 0.98f) 1f else (1f - (age - 0.98f) / 0.3f).coerceIn(0f, 1f)
+        val sc = if (age < 0.18f) 1.3f - 0.3f * (age / 0.18f) else 1f
+        val spacing = if (Lang.zh) 3f else 4f
+        // Rough width: ~0.62 em per Latin glyph (1 em for CJK) plus letter spacing; fit within the screen minus margins.
+        val em = if (Lang.zh) 1f else 0.62f
+        val fit = ((w.value - 32f) / (b.text.length * (b.size.toFloat() * em + spacing))).coerceAtMost(1f)
+        Text(b.text, color = b.color.compose(), fontSize = (b.size * fit).sp, fontWeight = FontWeight.Bold, letterSpacing = (spacing * fit).sp,
+            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.7f), Offset(0f, 0f), 12f)),
+            maxLines = 1, softWrap = false,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).offset(y = h * 0.36f - 20.dp).scale(sc).graphicsLayer { alpha = a })
+    }
+    // Warning "!" over the player + what to do
+    if (warn.visible) {
+        val pulse = 1f + 0.2f * sin(now * 30).toFloat()
+        Text("!", color = Color(0xFFFF5A4A), fontSize = 58.sp, fontWeight = FontWeight.Black, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
+            modifier = Modifier.offset(w * warn.x.toFloat() - 12.dp, h * warn.y.toFloat() - 36.dp).scale(pulse))
+        Text(warn.hint, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, style = androidx.compose.ui.text.TextStyle(shadow = outlineShadow),
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().offset(y = h * warn.y.toFloat() + 30.dp))
+    }
+    // Combo counter
+    val c = director.combo
+    if (c.visible) {
+        val grow = ((now - c.grewAt) / 0.16).coerceIn(0.0, 1.0).toFloat()
+        Column(Modifier.align(Alignment.CenterEnd).padding(end = 14.dp).offset(y = (-70).dp).scale(1.35f - 0.35f * grow), horizontalAlignment = Alignment.End) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                OutlinedText("${c.hits}", 46.sp, if (c.mine) UI.accent else UI.hpEnemy)
+                OutlinedText(" " + Lang.t("连击", "Combo"), 15.sp, weight = FontWeight.ExtraBold)
+            }
+            val k = ((100 - c.scale) / 70f).coerceIn(0f, 1f)
+            OutlinedText(Lang.t("伤害修正 ", "DMG ") + "${c.scale}%", 14.sp, lerpColor(Color.White, Color(0xFFFF5A4A), k), FontWeight.ExtraBold)
+        }
+    }
+    // Callouts (upper left)
+    Column(Modifier.safeDrawingPadding().padding(start = 12.dp, top = 132.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (cl in ov.callouts) {
+            val age = (now - cl.born).toFloat()
+            val a = if (age < 0.15f) age / 0.15f else if (age < 1.6f) 1f else (1f - (age - 1.6f) / 0.3f).coerceIn(0f, 1f)
+            Box(Modifier.offset(x = (if (age < 0.15f) -20f * (1 - age / 0.15f) else 0f).dp).graphicsLayer { alpha = a }
+                .clip(RoundedCornerShape(4.dp)).background(Color(0x73000000)).border(1.dp, cl.color.compose().copy(alpha = 0.8f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 8.dp, vertical = 3.dp)) {
+                Text(cl.text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** Per-frame effects over the HUD: letterbox, flash, clash bar. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.FxOver(app: AppState, director: BattleDirector) {
+    @Suppress("UNUSED_VARIABLE") val frame = app.frame.longValue
+    val ov = director.overlay
+    val hud = director.hud
+    if (ov.letterbox) {
+        Box(Modifier.fillMaxWidth().height(70.dp).background(Color.Black).align(Alignment.TopCenter))
+        Box(Modifier.fillMaxWidth().height(70.dp).background(Color.Black).align(Alignment.BottomCenter))
+    }
+    if (ov.flash > 0.01) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = ov.flash.toFloat().coerceIn(0f, 1f))))
+    hud.clashBar?.let { ClashOverlay(it, hud.clashLocked, director.wallTime) }
 }
 
 private fun lerpColor(a: Color, b: Color, t: Float) = Color(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t, 1f)
@@ -491,6 +520,8 @@ private fun RushOverlay(d: BattleDirector, hud: HudState) {
 private fun PauseOverlay(app: AppState, d: BattleDirector) {
     var tuning by remember { mutableStateOf(false) }
     var camTick by remember { mutableStateOf(0) }
+    // Settings below are plain fields: bumping camTick recomposes the menu so their labels update.
+    @Suppress("UNUSED_VARIABLE") val tick = camTick
     Box(Modifier.fillMaxSize().background(if (tuning) Color.Transparent else Color(0x73000000)).clickable(enabled = !tuning) {}) {
         if (!tuning) Column(Modifier.align(Alignment.Center).width(300.dp).glass(28.dp, strong = true).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -500,10 +531,12 @@ private fun PauseOverlay(app: AppState, d: BattleDirector) {
             GlassButton(if (Store.particlesOn) Lang.t("粒子特效：开", "Particles: On") else Lang.t("粒子特效：关", "Particles: Off"), Modifier.fillMaxWidth()) {
                 Store.particlesOn = !Store.particlesOn
                 for (side in d.models) for (m in side) m.refreshAura()
+                camTick++
                 app.feedback.haptic(Feedback.Haptic.SELECT)
             }
             GlassButton(if (Store.hapticsOn) Lang.t("震动：开", "Vibration: On") else Lang.t("震动：关", "Vibration: Off"), Modifier.fillMaxWidth()) {
                 Store.hapticsOn = !Store.hapticsOn
+                camTick++
                 app.feedback.haptic(Feedback.Haptic.SELECT)
             }
             GlassButton(Lang.t("退出战斗", "Quit"), Modifier.fillMaxWidth()) { d.quit() }

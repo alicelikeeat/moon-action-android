@@ -57,6 +57,28 @@ class FighterMeshResult(val mesh: MeshData, val hull: MeshData, val materials: M
 
 /** Builds the anime-styled procedural body: skinned torso / limbs, face, hair, outfit pieces and outline hull. */
 class FighterMesh(private val def: VisualDef) {
+    companion object {
+        /** Outline hull offset along the normal (metres). */
+        const val OUTLINE = 0.009
+
+        // Built meshes are immutable, so battles / home / viewer share them (keyed by the full visual definition, so an
+        // edited custom look builds anew). Access-ordered LRU.
+        private val cache = object : LinkedHashMap<VisualDef, FighterMeshResult>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<VisualDef, FighterMeshResult>?) = size > 24
+        }
+
+        /** Cached build (thread-safe; may be called from a background thread to prewarm). */
+        fun of(def: VisualDef): FighterMeshResult {
+            synchronized(cache) { cache[def]?.let { return it } }
+            val r = FighterMesh(def).build()
+            synchronized(cache) { cache[def] = r }
+            return r
+        }
+
+        /** Build meshes ahead of time (call off the main thread). */
+        fun prewarm(defs: Collection<VisualDef>) { for (d in defs) runCatching { of(d) } }
+    }
+
     private var rng: ULong = run {
         var h = 1469598103934665603uL
         def.id.codePoints().forEach { h = (h xor it.toULong()) * 1099511628211uL }
@@ -186,7 +208,7 @@ class FighterMesh(private val def: VisualDef) {
             S.IRIS to SlotMaterial(L.eyes, rim = false, emission = L.eyes.darker(0.6)), S.DARK to SlotMaterial(Color4.white(0.12), rim = false),
             S.COAT to SlotMaterial(L.primary.darker(0.15)), S.BOOTS to SlotMaterial(L.accent.darker(0.35)), S.BROW to SlotMaterial(L.hair.darker(0.45), rim = false),
         )
-        val (mesh, hull) = mb.build(0.009)
+        val (mesh, hull) = mb.build(OUTLINE)
         return FighterMeshResult(mesh, hull, mats, bones)
     }
 

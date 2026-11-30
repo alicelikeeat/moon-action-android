@@ -52,7 +52,9 @@ class Skin(val bones: List<Node>, val inverseBind: List<Mat4>)
 
 sealed class Renderable {
     /** Triangle mesh, one primitive per slot of [mesh] (materials keyed by slot). */
-    class Mesh(val mesh: MeshData, val materials: Map<Int, Material>, val skin: Skin? = null) : Renderable()
+    class Mesh(val mesh: MeshData, val materials: Map<Int, Material>, val skin: Skin? = null,
+               /** Outline hull of this body mesh (same vertices pushed out by [outlineOffset]); posed from the body's skinning. */
+               val outlineOf: Mesh? = null, val outlineOffset: Float = 0f) : Renderable()
 
     /** Imported glTF model file (the renderer loads it; skeleton joints are driven through [ModelBinding]). */
     class Model(val path: String, val binding: ModelBinding) : Renderable()
@@ -67,8 +69,19 @@ enum class Billboard { NONE, FULL, Y_AXIS }
 /** Scene graph node (SceneKit-style): local TRS, children, opacity, optional renderable, timed actions. */
 open class Node(var name: String = "") {
     var position: Vec3 = Vec3.ZERO
+        set(v) { if (v != field) { field = v; localVersion++ } }
     var orientation: Quat = Quat.IDENTITY
+        set(v) { if (v != field) { field = v; localVersion++ } }
     var scale: Vec3 = Vec3.ONE
+        set(v) { if (v != field) { field = v; localVersion++ } }
+
+    // World-matrix cache: valid while our local TRS is unchanged and the parent's cached matrix is the same one we used.
+    private var localVersion = 0
+    private var cachedWorld: Mat4? = null
+    private var cachedLocalVersion = -1
+    private var cachedParent: Node? = null
+    private var cachedParentStamp = -1L
+    private var worldStamp = 0L
     var opacity = 1.0
     var hidden = false
     var billboard = Billboard.NONE
@@ -95,7 +108,20 @@ open class Node(var name: String = "") {
     }
 
     val localMatrix: Mat4 get() = Mat4.trs(position, orientation, scale)
-    val worldMatrix: Mat4 get() = parent?.let { it.worldMatrix * localMatrix } ?: localMatrix
+
+    /** Cached world transform (recomputed only when this node or an ancestor moved). Treat as read-only. */
+    val worldMatrix: Mat4
+        get() {
+            val p = parent
+            val pw = p?.worldMatrix
+            val pStamp = p?.worldStamp ?: 0L
+            val c = cachedWorld
+            if (c != null && cachedLocalVersion == localVersion && cachedParent === p && cachedParentStamp == pStamp) return c
+            val w = if (pw != null) pw * localMatrix else localMatrix
+            cachedWorld = w; cachedLocalVersion = localVersion; cachedParent = p; cachedParentStamp = pStamp
+            worldStamp = ++stampCounter
+            return w
+        }
     val worldPosition: Vec3 get() = worldMatrix.translation
     val worldOrientation: Quat get() = parent?.let { it.worldOrientation * orientation } ?: orientation
     /** Local +Z expressed in world space (SceneKit's simdWorldFront is −Z; fighters face +Z so this is "forward"). */
@@ -109,7 +135,13 @@ open class Node(var name: String = "") {
 
     fun visit(f: (Node) -> Unit) {
         f(this)
-        for (c in children.toList()) c.visit(f)
+        // Index walk (no per-node list copy); tolerates the callback removing the current child.
+        var i = 0
+        while (i < children.size) {
+            val c = children[i]
+            c.visit(f)
+            if (i < children.size && children[i] === c) i++
+        }
     }
 
     // MARK: Actions
@@ -127,10 +159,19 @@ open class Node(var name: String = "") {
 
     internal fun stepActions(dt: Double) {
         if (actions.isNotEmpty()) {
-            val it = actions.toList()
+            val it = if (actions.size == 1) listOf(actions[0]) else actions.toList()
             for (a in it) if (a.step(this, dt)) actions.remove(a)
         }
-        for (c in children.toList()) c.stepActions(dt)
+        var i = 0
+        while (i < children.size) {
+            val c = children[i]
+            c.stepActions(dt)
+            if (i < children.size && children[i] === c) i++
+        }
+    }
+
+    companion object {
+        private var stampCounter = 0L
     }
 
     /**
@@ -148,10 +189,15 @@ open class Node(var name: String = "") {
             return n
         }
         val root = copy(this)
-        for ((o, n) in map) {
+        val copies = HashMap<Renderable.Mesh, Renderable.Mesh>()
+        // Bodies first, then outline hulls (which point at their copied body).
+        for (pass in 0..1) for ((o, n) in map) {
             val r = o.renderable as? Renderable.Mesh ?: continue
+            if ((r.outlineOf != null) != (pass == 1)) continue
             val skin = r.skin?.let { sk -> Skin(sk.bones.map { map[it] ?: it }, sk.inverseBind) }
-            n.renderable = Renderable.Mesh(r.mesh, r.materials.mapValues { it.value.copy() }, skin)
+            val c = Renderable.Mesh(r.mesh, r.materials.mapValues { it.value.copy() }, skin, r.outlineOf?.let { copies[it] }, r.outlineOffset)
+            copies[r] = c
+            n.renderable = c
         }
         return root
     }

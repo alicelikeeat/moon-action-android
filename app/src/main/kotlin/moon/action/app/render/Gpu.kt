@@ -244,6 +244,15 @@ class DynamicMesh(private val engine: Engine, val vertexCount: Int, uvs: FloatAr
         vb.setBufferAt(engine, 1, t)
     }
 
+    /** Positions only (unlit meshes such as outline hulls don't need a tangent frame). */
+    fun uploadPositions(pos: FloatArray) {
+        val p = posRing[slot]
+        slot = (slot + 1) % posRing.size
+        p.clear()
+        p.asFloatBuffer().put(pos, 0, n * 3)
+        vb.setBufferAt(engine, 0, p)
+    }
+
     fun destroy() {
         engine.destroyVertexBuffer(vb)
         engine.destroyIndexBuffer(ib)

@@ -22,6 +22,7 @@ import moon.action.game.mesh.Primitives
 import moon.action.game.scene.Actions
 import moon.action.game.scene.MatKind
 import moon.action.game.scene.Material
+import moon.action.game.scene.MeshSkinner
 import moon.action.game.scene.ModelBinding
 import moon.action.game.scene.Node
 import moon.action.game.scene.ParticleSettings
@@ -139,15 +140,18 @@ class FighterView(val def: VisualDef, val modelKey: String = def.id) {
     }
 
     private fun buildMesh() {
-        val r = FighterMesh(def).build()
+        val r = FighterMesh.of(def)
         val mats = r.materials.mapValues { (_, m) -> Material(MatKind.TOON, m.color, m.emission, rim = m.rim) }
         materials += mats.values
         for (m in mats.values) baseEmission[m] = m.emission
         // Inverse bind: bones sit at their bind positions (identity rotations) in root space.
         val inv = r.bindPositions.map { p -> Mat4.trs(-p, Quat.IDENTITY, Vec3.ONE) }
         val skin = Skin(boneNodes, inv)
-        val hull = Node("hull").also { it.renderable = Renderable.Mesh(r.hull, mapOf(0 to Material.outline), skin) }
-        val mesh = Node("mesh").also { it.renderable = Renderable.Mesh(r.mesh, mats, skin) }
+        val body = Renderable.Mesh(r.mesh, mats, skin)
+        val hullR = Renderable.Mesh(r.hull, mapOf(0 to Material.outline), skin, body, FighterMesh.OUTLINE.toFloat())
+        val hull = Node("hull").also { it.renderable = hullR }
+        val mesh = Node("mesh").also { it.renderable = body }
+        bodyMesh = body; hullMesh = hullR; meshNode = mesh
         root.add(hull)
         root.add(mesh)
     }
@@ -367,6 +371,38 @@ class FighterView(val def: VisualDef, val modelKey: String = def.id) {
     fun flash() {
         for (m in materials) m.emission = Color4.white(0.45)
         flashLeft = 0.07
+    }
+
+    private var bodyMesh: Renderable.Mesh? = null
+    private var hullMesh: Renderable.Mesh? = null
+    private var meshNode: Node? = null
+    private var snapSkin: MeshSkinner? = null
+    private var snapFrame = 0L
+
+    /**
+     * Static copy of the current pose (body + outline, root-local space) for ghost trails: skinned once on the CPU, and
+     * the returned meshes can be shared by several ghost nodes (the renderer uploads a shared mesh once).
+     */
+    fun snapshot(): Pair<Renderable.Mesh, Renderable.Mesh>? {
+        val body = bodyMesh ?: return null
+        val hull = hullMesh ?: return null
+        val sk = snapSkin ?: MeshSkinner(body).also { snapSkin = it }
+        sk.node = meshNode
+        sk.pose(--snapFrame)
+        val src = body.mesh
+        val pos = sk.pos.copyOf()
+        val nrm = sk.nrm.copyOf()
+        val bodyData = moon.action.game.mesh.MeshData(pos, nrm, src.uvs, null, null, src.slots)
+        val hp = FloatArray(pos.size)
+        val off = FighterMesh.OUTLINE.toFloat()
+        for (i in 0 until pos.size / 3) {
+            val nx = nrm[i * 3]; val ny = nrm[i * 3 + 1]; val nz = nrm[i * 3 + 2]
+            val l = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+            val k = if (l > 1e-8f) off / l else 0f
+            hp[i * 3] = pos[i * 3] + nx * k; hp[i * 3 + 1] = pos[i * 3 + 1] + ny * k; hp[i * 3 + 2] = pos[i * 3 + 2] + nz * k
+        }
+        val hullData = moon.action.game.mesh.MeshData(hp, nrm, null, null, null, hull.mesh.slots)
+        return Renderable.Mesh(bodyData, body.materials, null) to Renderable.Mesh(hullData, hull.materials, null)
     }
 
     fun afterimage(parent: Node) = VFX.vanish(root.worldPosition, 2.1 * def.look.height, def.look.aura, parent)

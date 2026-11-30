@@ -10,6 +10,7 @@ import com.google.android.filament.Scene as FScene
 import com.google.android.filament.VertexBuffer
 import moon.action.game.math.Mat4
 import moon.action.game.mesh.CpuSkin
+import moon.action.game.scene.MeshSkinner
 import moon.action.game.mesh.GltfModel
 import moon.action.game.math.Quat
 import moon.action.game.math.Vec3
@@ -57,10 +58,8 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         // skinning shaders fail to link on some GLES implementations).
         val dyn: DynamicMesh? = if (boneCount > 0 && r.mesh.joints != null && r.mesh.weights != null)
             DynamicMesh(engine, r.mesh.vertexCount, r.mesh.uvs, slots.map { r.mesh.slots[it]!! }) else null
-        val jointInts: IntArray? = dyn?.let { r.mesh.joints!!.let { j -> IntArray(j.size) { k -> j[k].toInt().coerceIn(0, boneCount - 1) } } }
-        val boneMats = FloatArray(maxOf(1, boneCount) * 16)
-        val outPos = if (dyn != null) FloatArray(r.mesh.positions.size) else FloatArray(0)
-        val outNrm = if (dyn != null) FloatArray(r.mesh.normals.size) else FloatArray(0)
+        val skinner: MeshSkinner? = dyn?.let { skinnerFor(r) }
+        var lastWorld: Mat4? = null
 
         init {
             val b = RenderableManager.Builder(slots.size)
@@ -98,7 +97,12 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             }
             if (!show) return
             val tm = engine.transformManager
-            tm.setTransform(tm.getInstance(entity), node.worldMatrix.toFloatArray())
+            val wm = node.worldMatrix
+            // World matrices are cached per node: the same object means nothing moved.
+            if (wm !== lastWorld) {
+                lastWorld = wm
+                tm.setTransform(tm.getInstance(entity), wm.toFloatArray(xform))
+            }
             val wantFade = op < 0.99
             for (i in slots.indices) {
                 val m = materials[i]
@@ -114,15 +118,14 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             }
             if (materials.any { it.kind == MatKind.TOON }) fading = wantFade
             lastOpacity = op
-            val skin = r.skin
-            if (skin != null && dyn != null) {
-                val meshInv = node.worldMatrix.inverse()
-                for (k in 0 until boneCount) {
-                    val m = (meshInv * skin.bones[k].worldMatrix * skin.inverseBind[k]).m
-                    for (c in 0 until 16) boneMats[k * 16 + c] = m[c].toFloat()
-                }
-                CpuSkin.skin(r.mesh.positions, r.mesh.normals, jointInts!!, r.mesh.weights!!, boneMats, outPos, outNrm)
-                dyn.upload(outPos, outNrm)
+            val sk = skinner
+            if (sk != null && dyn != null) {
+                sk.node = node
+                val src = r.outlineOf?.let { skinnerFor(it) }
+                if (src != null) {
+                    // Outline hull: derived from the body's skinning; unlit, so only positions are uploaded.
+                    if (sk.outlineFrom(src, r.outlineOffset, frame)) dyn.uploadPositions(sk.pos)
+                } else if (sk.pose(frame)) dyn.upload(sk.pos, sk.nrm)
             }
         }
 
@@ -132,6 +135,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             for (mi in instances) engine.destroyMaterialInstance(mi)
             for (mi in fadeInstances) if (mi != null) engine.destroyMaterialInstance(mi)
             dyn?.destroy()
+            skinners.remove(r)
             EntityManager.get().destroy(entity)
         }
     }
@@ -144,8 +148,13 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             .attribute(VertexBuffer.VertexAttribute.COLOR, 2, VertexBuffer.AttributeType.FLOAT4, 0, 16)
             .build(engine)
         val ib: IndexBuffer = IndexBuffer.Builder().indexCount(cap * 6).bufferType(IndexBuffer.Builder.IndexType.UINT).build(engine)
-        val pos = direct(cap * 4 * 12)
-        val col = direct(cap * 4 * 16)
+        // Ring of upload buffers: Filament reads them asynchronously on its render thread.
+        val posRing = Array(3) { direct(cap * 4 * 12) }
+        val colRing = Array(3) { direct(cap * 4 * 16) }
+        var ring = 0
+        val posF = FloatArray(cap * 4 * 3)
+        val colF = FloatArray(cap * 4 * 4)
+        val qb = ParticleSystem.QuadBuffer()
         val mi: MaterialInstance = mats.get(if (ps.additive) "particle_add" else "particle_alpha").createInstance()
         var visible = true
 
@@ -162,11 +171,11 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             uv.flip()
             vb.setBufferAt(engine, 1, uv)
             // Start with degenerate (zero-area, transparent) quads so the buffers are always initialised.
-            repeat(cap * 4 * 3) { pos.putFloat(0f) }
-            repeat(cap * 4 * 4) { col.putFloat(0f) }
-            pos.flip(); col.flip()
+            val pos = posRing[0]; val col = colRing[0]
+            pos.asFloatBuffer().put(posF); col.asFloatBuffer().put(colF)
             vb.setBufferAt(engine, 0, pos)
             vb.setBufferAt(engine, 2, col)
+            ring = 1
             mi.setParameter("tex", textures.get(ps.tex), textures.clampSampler)
             RenderableManager.Builder(1).boundingBox(Box(0f, 0f, 0f, 500f, 500f, 500f)).culling(false).castShadows(false).receiveShadows(false)
                 .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 6).material(0, mi).priority(6).build(engine, entity)
@@ -175,8 +184,8 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         }
 
         fun update(node: Node) {
-            val quads = ps.quads()
-            val n = minOf(cap, quads.size)
+            ps.quadsInto(qb, cap)
+            val n = qb.count
             val rm = engine.renderableManager
             val inst = rm.getInstance(entity)
             if (n == 0 || node.worldHidden) {
@@ -184,33 +193,50 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 return
             }
             if (!visible) { rm.setLayerMask(inst, 0xFF, 0xFF); visible = true }
-            pos.clear(); col.clear()
             val op = node.worldOpacity
-            val cr = camRight; val cu = camUp; val cf = camForward
+            val rx = camRight.x; val ry = camRight.y; val rz = camRight.z
+            val ux = camUp.x; val uy = camUp.y; val uz = camUp.z
+            val fx = camForward.x; val fy = camForward.y; val fz = camForward.z
+            var pi = 0; var ci = 0
             for (i in 0 until n) {
-                val q = quads[i]
-                var ax: Vec3
-                var ay: Vec3
-                val half = q.size / 2
-                if (q.stretchLen > 1e-4) {
+                val half = qb.size[i] / 2
+                var axx: Double; var axy: Double; var axz: Double
+                var ayx: Double; var ayy: Double; var ayz: Double
+                val sl = qb.slen[i]
+                if (sl > 1e-4) {
                     // Stretch along the screen-projected velocity.
-                    var d = q.stretchDir - cf * q.stretchDir.dot(cf)
-                    if (d.length < 1e-4) d = cr
-                    d = d.normalized()
-                    ax = d * (half + q.stretchLen / 2)
-                    ay = cf.cross(d).normalized() * (half * 0.5)
+                    val sx = qb.sx[i]; val sy = qb.sy[i]; val sz = qb.sz[i]
+                    val k = sx * fx + sy * fy + sz * fz
+                    var dx = sx - fx * k; var dy = sy - fy * k; var dz = sz - fz * k
+                    var dl = sqrt(dx * dx + dy * dy + dz * dz)
+                    if (dl < 1e-4) { dx = rx; dy = ry; dz = rz; dl = sqrt(dx * dx + dy * dy + dz * dz) }
+                    dx /= dl; dy /= dl; dz /= dl
+                    val la = half + sl / 2
+                    axx = dx * la; axy = dy * la; axz = dz * la
+                    // ay = normalize(f × d) * half/2
+                    var cx = fy * dz - fz * dy; var cy = fz * dx - fx * dz; var cz = fx * dy - fy * dx
+                    val cl = sqrt(cx * cx + cy * cy + cz * cz).coerceAtLeast(1e-9)
+                    val lb = half * 0.5 / cl
+                    cx *= lb; cy *= lb; cz *= lb
+                    ayx = cx; ayy = cy; ayz = cz
                 } else {
-                    val c = cos(q.angle); val s = sin(q.angle)
-                    ax = (cr * c + cu * s) * half
-                    ay = (cu * c - cr * s) * half
+                    val c = cos(qb.angle[i]); val sn = sin(qb.angle[i])
+                    axx = (rx * c + ux * sn) * half; axy = (ry * c + uy * sn) * half; axz = (rz * c + uz * sn) * half
+                    ayx = (ux * c - rx * sn) * half; ayy = (uy * c - ry * sn) * half; ayz = (uz * c - rz * sn) * half
                 }
-                val p = q.center
-                fun put(v: Vec3) { pos.putFloat(v.x.toFloat()); pos.putFloat(v.y.toFloat()); pos.putFloat(v.z.toFloat()) }
-                put(p - ax - ay); put(p + ax - ay); put(p + ax + ay); put(p - ax + ay)
-                val r = lin(q.color.r); val g = lin(q.color.g); val b = lin(q.color.b); val a = (q.color.a * op).toFloat()
-                repeat(4) { col.putFloat(r); col.putFloat(g); col.putFloat(b); col.putFloat(a) }
+                val px = qb.cx[i]; val py = qb.cy[i]; val pz = qb.cz[i]
+                posF[pi++] = (px - axx - ayx).toFloat(); posF[pi++] = (py - axy - ayy).toFloat(); posF[pi++] = (pz - axz - ayz).toFloat()
+                posF[pi++] = (px + axx - ayx).toFloat(); posF[pi++] = (py + axy - ayy).toFloat(); posF[pi++] = (pz + axz - ayz).toFloat()
+                posF[pi++] = (px + axx + ayx).toFloat(); posF[pi++] = (py + axy + ayy).toFloat(); posF[pi++] = (pz + axz + ayz).toFloat()
+                posF[pi++] = (px - axx + ayx).toFloat(); posF[pi++] = (py - axy + ayy).toFloat(); posF[pi++] = (pz - axz + ayz).toFloat()
+                val r = linF(qb.r[i]); val g = linF(qb.g[i]); val b = linF(qb.b[i]); val a = (qb.a[i] * op).toFloat()
+                repeat(4) { colF[ci++] = r; colF[ci++] = g; colF[ci++] = b; colF[ci++] = a }
             }
-            pos.flip(); col.flip()
+            val pos = posRing[ring]; val col = colRing[ring]
+            ring = (ring + 1) % posRing.size
+            pos.clear(); col.clear()
+            pos.asFloatBuffer().put(posF, 0, n * 12)
+            col.asFloatBuffer().put(colF, 0, n * 16)
             vb.setBufferAt(engine, 0, pos, 0, n * 4 * 12)
             vb.setBufferAt(engine, 2, col, 0, n * 4 * 16)
             rm.setGeometryAt(inst, 0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, n * 6)
@@ -348,6 +374,15 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
 
     private fun boundsOf(path: String, m: GltfModel): Pair<Vec3, Vec3> = synchronized(parsed) { parsed.values.firstOrNull { it.first === m }?.second } ?: m.bounds()
 
+    /** sRGB → linear via a 1024-entry table (particles convert colours every frame). */
+    private val linTable = FloatArray(1025) { lin(it / 1024.0) }
+    private fun linF(c: Float): Float = linTable[(c.coerceIn(0f, 1f) * 1024f).toInt()]
+
+    /** CPU skinning state per skinned mesh (a hull looks up its body's skinner here). */
+    private val skinners = HashMap<Renderable.Mesh, MeshSkinner>()
+    private fun skinnerFor(r: Renderable.Mesh) = skinners.getOrPut(r) { MeshSkinner(r) }
+    private val xform = FloatArray(16)
+
     private val bindings = HashMap<Node, Binding>()
     private var frame = 0L
     private var camRight = Vec3(1.0, 0.0, 0.0)
@@ -429,8 +464,8 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             }
             b.seen = frame
         }
-        val gone = bindings.entries.filter { it.value.seen != frame }
-        for (e in gone) { e.value.destroy(); bindings.remove(e.key) }
+        val it = bindings.values.iterator()
+        while (it.hasNext()) { val b = it.next(); if (b.seen != frame) { b.destroy(); it.remove() } }
         if (frame % 300 == 0L) meshes.collect()
     }
 

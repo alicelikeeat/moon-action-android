@@ -24,6 +24,9 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         Store.init(this)
+        // Build the team's and the next stage's fighter meshes in the background so entering a battle doesn't freeze.
+        val prewarm = (Store.save.teamLoadouts + Store.enemyLoadouts()).map { moon.action.game.CoreVisuals.visual(it.def) }
+        Thread({ moon.action.game.mesh.FighterMesh.prewarm(prewarm) }, "mesh-prewarm").apply { isDaemon = true; priority = Thread.MIN_PRIORITY + 1 }.start()
         host = FilamentHost(this)
         if (intent?.getStringExtra("pp") == "off") host.postProcessing = false
         feedback = AppFeedback(this)

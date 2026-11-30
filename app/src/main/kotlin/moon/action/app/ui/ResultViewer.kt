@@ -110,7 +110,9 @@ fun ViewerScreen(app: AppState, focus: String?) {
         app.show(stageOf(viewer.scene) { viewer.update(it, touching) })
         onDispose { }
     }
-    @Suppress("UNUSED_VARIABLE") val frame = app.frame.longValue
+    // Status text (current move, model load state) only needs ~4 updates a second, not a recomposition per frame.
+    val slowTick by remember { androidx.compose.runtime.derivedStateOf { app.frame.longValue / 15 } }
+    @Suppress("UNUSED_VARIABLE") val tick = slowTick
     val density = LocalDensity.current.density
     var category by remember { mutableStateOf(ViewerMoves.categories[0].id) }
     var last by remember { mutableStateOf<String?>(null) }

@@ -1,4 +1,14 @@
-# Moon Action Android 1.0.2
+# Moon Action Android 1.0.3
+
+性能优化（卡顿） / Performance (stutter fixes)
+- 战斗界面不再每帧重组整个 HUD：HUD 只在数值变化时刷新，只有特效层（伤害数字、横幅、连击数）逐帧更新。 / The battle HUD no longer recomposes every frame: it refreshes only when its values change; only the effects layer (damage numbers, banners, combo counter) animates per frame.
+- 每帧内存分配减少约 95%（约 880 KB → 37 KB），大幅减少 GC 停顿：节点世界矩阵缓存、粒子无对象分配、遍历不再复制列表。 / ~95% fewer allocations per frame (≈880 KB → 37 KB), far fewer GC pauses: cached node world matrices, allocation-free particles, no list copies when walking the scene.
+- 描边外壳复用角色本体的蒙皮结果，CPU 蒙皮工作量减半；姿势未变时跳过蒙皮与上传。 / Outline hulls reuse the body's skinning (half the CPU skinning); unchanged poses skip skinning and upload.
+- 残影拖尾改为一次性快照，三个残影共享一份网格（之前每个残影都完整克隆并逐帧蒙皮）。 / Ghost trails use one shared snapshot instead of three fully skinned clones.
+- 角色网格缓存并在后台预构建：进入战斗不再卡顿。 / Fighter meshes are cached and prebuilt in the background, so entering a battle no longer freezes.
+- 修复粒子上传缓冲区与渲染线程的竞争（偶发闪烁）。 / Fixed a race between particle upload buffers and the render thread (occasional flicker).
+
+## 1.0.2
 
 - 修复：启动即崩溃（部分 GLES 驱动 / 模拟器无法编译 Filament 的 GPU 蒙皮着色器）。角色骨骼动画改为 CPU 蒙皮，所有设备通用。
 - Fix: crash on launch (some GLES drivers / emulators cannot link Filament's GPU skinning shaders). Character skinning now runs on the CPU and works on every device.

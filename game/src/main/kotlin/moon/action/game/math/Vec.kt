@@ -167,6 +167,7 @@ class Mat4(val m: DoubleArray = DoubleArray(16).also { it[0] = 1.0; it[5] = 1.0;
     }
 
     fun toFloatArray(): FloatArray = FloatArray(16) { m[it].toFloat() }
+    fun toFloatArray(out: FloatArray): FloatArray { for (i in 0 until 16) out[i] = m[i].toFloat(); return out }
 
     companion object {
         val IDENTITY get() = Mat4()

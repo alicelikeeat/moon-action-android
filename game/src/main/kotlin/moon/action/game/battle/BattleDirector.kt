@@ -40,6 +40,7 @@ import moon.action.game.mesh.Primitives
 import moon.action.game.scene.Actions
 import moon.action.game.scene.Material
 import moon.action.game.scene.Node
+import moon.action.game.scene.Renderable
 import java.text.NumberFormat
 import kotlin.math.PI
 import kotlin.math.abs
@@ -922,10 +923,16 @@ class BattleDirector(
     private fun ghostTrail(m: FighterView) {
         if (m.isImported) return
         val back = -m.root.worldForward
+        // One CPU-skinned snapshot shared by all three ghosts (no per-frame skinning, one GPU upload).
+        val (body, hull) = m.snapshot() ?: return
         for (i in 0 until 3) {
-            val g = m.root.cloneTree()
+            val g = Node("ghost")
+            g.add(Node("hull").also { it.renderable = hull })
+            // Each ghost fades on its own, so it needs its own material copies.
+            g.add(Node("mesh").also { it.renderable = Renderable.Mesh(body.mesh, body.materials.mapValues { e -> e.value.copy() }) })
             g.position = m.root.worldPosition + back * (i * 0.18)
             g.orientation = m.root.worldOrientation
+            g.scale = m.root.scale
             g.opacity = 0.5 - i * 0.14
             fx.add(g)
             g.run(Actions.sequence(Actions.wait(i * 0.04), Actions.fadeOut(0.3), Actions.remove()))
