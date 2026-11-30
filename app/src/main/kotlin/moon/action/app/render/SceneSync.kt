@@ -139,6 +139,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         val pos = direct(cap * 4 * 12)
         val col = direct(cap * 4 * 16)
         val mi: MaterialInstance = mats.get(if (ps.additive) "particle_add" else "particle_alpha").createInstance()
+        var visible = true
 
         init {
             val idx = direct(cap * 6 * 4)
@@ -152,9 +153,15 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             repeat(cap) { uv.putFloat(0f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(1f); uv.putFloat(0f); uv.putFloat(0f); uv.putFloat(0f) }
             uv.flip()
             vb.setBufferAt(engine, 1, uv)
+            // Start with degenerate (zero-area, transparent) quads so the buffers are always initialised.
+            repeat(cap * 4 * 3) { pos.putFloat(0f) }
+            repeat(cap * 4 * 4) { col.putFloat(0f) }
+            pos.flip(); col.flip()
+            vb.setBufferAt(engine, 0, pos)
+            vb.setBufferAt(engine, 2, col)
             mi.setParameter("tex", textures.get(ps.tex), textures.clampSampler)
             RenderableManager.Builder(1).boundingBox(Box(0f, 0f, 0f, 500f, 500f, 500f)).culling(false).castShadows(false).receiveShadows(false)
-                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 0).material(0, mi).priority(6).build(engine, entity)
+                .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 6).material(0, mi).priority(6).build(engine, entity)
             fscene.addEntity(entity)
             update(node)
         }
@@ -165,9 +172,10 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             val rm = engine.renderableManager
             val inst = rm.getInstance(entity)
             if (n == 0 || node.worldHidden) {
-                rm.setGeometryAt(inst, 0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, 0)
+                if (visible) { rm.setLayerMask(inst, 0xFF, 0); visible = false }
                 return
             }
+            if (!visible) { rm.setLayerMask(inst, 0xFF, 0xFF); visible = true }
             pos.clear(); col.clear()
             val op = node.worldOpacity
             val cr = camRight; val cu = camUp; val cf = camForward
