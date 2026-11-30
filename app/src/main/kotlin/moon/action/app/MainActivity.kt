@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
         Store.init(this)
         host = FilamentHost(this)
         feedback = AppFeedback(this)
-        setContent { MoonApp(host, feedback) }
+        setContent { MoonApp(host, feedback, intent?.getStringExtra("demo")) }
     }
 
     override fun onResume() {

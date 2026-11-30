@@ -35,6 +35,8 @@ object Store {
     fun touch() { version.intValue++ }
 
     var customSpecs: List<CustomFighterSpec> = emptyList(); private set
+    /** Character-creator looks of custom fighters (absent = use the look template). */
+    var customLooks: Map<String, moon.action.game.LookSpec> = emptyMap(); private set
 
     var soundOn: Boolean
         get() = prefs.getBoolean("sound", true)
@@ -50,6 +52,9 @@ object Store {
 
     private val saveFile get() = File(appContext.filesDir, "UserSaveData.json")
     private val customFile get() = File(appContext.filesDir, "CustomFighters.json")
+    private val looksFile get() = File(appContext.filesDir, "CustomLooks.json")
+    private val looksSerializer = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(),
+        moon.action.game.LookSpec.serializer())
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -66,6 +71,8 @@ object Store {
         customSpecs = try {
             if (customFile.exists()) UserSaveData.json.decodeFromString(ListSerializer(CustomFighterSpec.serializer()), customFile.readText()) else emptyList()
         } catch (_: Exception) { emptyList() }
+        customLooks = try { if (looksFile.exists()) UserSaveData.json.decodeFromString(looksSerializer, looksFile.readText()) else emptyMap() }
+        catch (_: Exception) { emptyMap() }
         applyCustom()
         save = try { if (saveFile.exists()) UserSaveData.decode(saveFile.readText()) else UserSaveData.newGame(System.nanoTime()) }
         catch (_: Exception) { UserSaveData.newGame(System.nanoTime()) }
@@ -104,6 +111,12 @@ object Store {
 
     fun spec(id: String) = customSpecs.firstOrNull { it.id == id }
 
+    fun saveSpec(s: CustomFighterSpec, look: moon.action.game.LookSpec?) {
+        customLooks = if (look == null) customLooks - s.id else customLooks + (s.id to look)
+        try { looksFile.writeText(UserSaveData.json.encodeToString(looksSerializer, customLooks)) } catch (_: Exception) {}
+        saveSpec(s)
+    }
+
     fun saveSpec(s: CustomFighterSpec) {
         val list = customSpecs.toMutableList()
         val i = list.indexOfFirst { it.id == s.id }
@@ -132,6 +145,7 @@ object Store {
     private fun applyCustom() {
         FighterRoster.registerCustom(customSpecs)
         CoreVisuals.aliases = customSpecs.associate { it.id to it.lookTemplate }
+        CoreVisuals.lookOverrides = customLooks.filterKeys { k -> customSpecs.any { it.id == k } }.mapValues { it.value.toLook() }
         MoveSets.customStyles = customSpecs.mapNotNull { s -> FightStyle.byKey(s.moveStyle)?.let { s.id to it } }.toMap()
         MoveSets.customVictories = customSpecs.mapNotNull { s -> s.victory?.let { s.id to it } }.toMap()
         Signatures.clear()
@@ -161,6 +175,8 @@ object Store {
 
         /** Model for a fighter / visual id: its own import, else (custom fighters) the look template's model. */
         fun resolve(id: String): String? {
+            // A fully customised look draws the procedural fighter unless it has its own model.
+            if (CoreVisuals.lookOverrides.containsKey(id)) return lookup(id)
             val alias = CoreVisuals.aliases[id]
             return lookup(id) ?: alias?.let { lookup(it) }
         }

@@ -82,7 +82,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
         view.antiAliasing = View.AntiAliasing.FXAA
         view.bloomOptions = view.bloomOptions.apply { enabled = true; strength = 0.12f; threshold = true }
         view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)
-        view.isShadowingEnabled = false
+        view.setShadowingEnabled(false)
         camera.setExposure(1f, 1.2f, 100f)
         renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = floatArrayOf(0f, 0f, 0f, 1f) }
         LightManager.Builder(LightManager.Type.DIRECTIONAL).color(1f, 1f, 1f).intensity(3.14f).direction(0f, -1f, 0.5f).castShadows(false)
@@ -93,6 +93,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     /** Model files: "asset:models/aria.glb" (bundled) or an absolute path (imported). */
     private fun readModel(path: String): ByteArray? = try {
         if (path.startsWith("asset:")) context.assets.open(path.removePrefix("asset:")).use { it.readBytes() }
+        else if (path.lowercase().endsWith(".fbx")) Native.convertFbx(path)
         else File(path).takeIf { it.exists() }?.readBytes()
     } catch (_: Exception) { null }
 

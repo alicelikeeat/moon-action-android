@@ -88,7 +88,8 @@ private val fmt: NumberFormat = NumberFormat.getIntegerInstance()
 @Composable
 fun BattleScreen(app: AppState, route: Route.Battle) {
     val director = remember(route) {
-        BattleDirector(Store.save.teamLoadouts, Store.enemyLoadouts(), Store.difficulty, route.seed, progression = true, fb = app.feedback).also { d ->
+        BattleDirector(Store.save.teamLoadouts, Store.enemyLoadouts(), Store.difficulty, route.seed, progression = true, fb = app.feedback,
+            autoPlay = app.demo == "battle").also { d ->
             d.onFinish = { won, lf, dmg -> app.go(Route.Result(won, lf, dmg)) }
             d.onQuit = { app.go(Route.Home) }
         }

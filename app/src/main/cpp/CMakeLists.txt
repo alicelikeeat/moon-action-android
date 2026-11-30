@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(moonaction C)
+add_library(moonaction SHARED fbx2glb.c jni.c ufbx/ufbx.c)
+target_include_directories(moonaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(moonaction PRIVATE -O2)
+target_link_libraries(moonaction m)

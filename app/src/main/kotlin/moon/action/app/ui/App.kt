@@ -33,6 +33,8 @@ sealed class Route {
 /** Global UI helpers: the 3D host, feedback and a frame clock that drives per-frame recomposition. */
 class AppState(val host: FilamentHost, val feedback: AppFeedback) {
     var route by mutableStateOf<Route>(Route.Home)
+    /** Screenshot / demo mode (intent extra "demo"): battles auto-play. */
+    var demo: String? = null
     val frame = mutableLongStateOf(0L)
 
     fun go(r: Route) { route = r }
@@ -47,8 +49,19 @@ fun stageOf(scene: Scene, update: (Double) -> Unit) = object : Stage3D {
 }
 
 @Composable
-fun MoonApp(host: FilamentHost, feedback: AppFeedback) {
-    val app = remember { AppState(host, feedback) }
+fun MoonApp(host: FilamentHost, feedback: AppFeedback, demo: String? = null) {
+    val app = remember {
+        AppState(host, feedback).also {
+            it.demo = demo
+            it.route = when (demo) {
+                "battle" -> Route.Battle(42)
+                "viewer" -> Route.Viewer("sera")
+                "hub" -> Route.Hub(0)
+                "creator" -> Route.Hub(3)
+                else -> Route.Home
+            }
+        }
+    }
     DisposableEffect(Unit) {
         host.onFrame = { app.frame.longValue++ }
         onDispose { host.onFrame = null }

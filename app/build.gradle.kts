@@ -32,6 +32,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     androidResources { noCompress += listOf("filamat", "glb", "ktx") }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }

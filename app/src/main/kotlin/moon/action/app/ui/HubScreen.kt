@@ -70,6 +70,8 @@ import moon.action.core.TeamBuild
 import moon.action.game.CoreVisuals
 import moon.action.game.Lang
 import moon.action.game.VisualRoster
+import moon.action.game.LookSpec
+import moon.action.game.Palette
 import moon.action.game.anim.FightStyle
 import moon.action.game.anim.Moves
 import moon.action.game.audio.Feedback
@@ -89,11 +91,19 @@ fun HubScreen(app: AppState, initialTab: Int) {
     var tab by remember { mutableStateOf(initialTab) }
     var detail by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<CustomFighterSpec?>(null) }
-    // Show the focused fighter in 3D behind the panel.
-    val focus = detail ?: editing?.id?.takeIf { FighterRoster.byID(it) != null } ?: Store.save.team.firstOrNull()
-    LaunchedEffect(focus, editing?.lookTemplate, Store.version.intValue) {
-        val d = focus?.let { FighterRoster.byID(it) }
-        backdrop.show(d?.let { CoreVisuals.visual(it) }, d?.let { CoreVisuals.modelKey(it) })
+    var editingLook by remember { mutableStateOf<LookSpec?>(null) }
+    // Show the focused fighter in 3D behind the panel (live preview while editing).
+    val focus = detail ?: Store.save.team.firstOrNull()
+    val e = editing
+    LaunchedEffect(focus, e?.lookTemplate, e?.element, editingLook, e != null, Store.version.intValue) {
+        if (e != null) {
+            val base = VisualRoster.byID(e.lookTemplate)
+            val look = editingLook?.toLook() ?: base.look.copy(aura = CoreVisuals.color(e.element))
+            backdrop.show(base.copy(id = e.id, look = look), if (editingLook != null) e.id else e.lookTemplate)
+        } else {
+            val d = focus?.let { FighterRoster.byID(it) }
+            backdrop.show(d?.let { CoreVisuals.visual(it) }, d?.let { CoreVisuals.modelKey(it) })
+        }
     }
     Column(Modifier.fillMaxSize().background(Color(0x59000000)).safeDrawingPadding().padding(horizontal = 14.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -118,8 +128,8 @@ fun HubScreen(app: AppState, initialTab: Int) {
                 tab == 0 -> TeamTab(app)
                 tab == 1 -> FighterList { detail = it }
                 tab == 2 -> GearTab(app)
-                else -> if (editing != null) CreatorEditor(app, editing!!, { editing = it }) { editing = null }
-                else CreatorList({ editing = it }) { detail = it }
+                else -> if (editing != null) CreatorEditor(app, editing!!, editingLook, { editing = it }, { editingLook = it }) { editing = null }
+                else CreatorList({ editing = it; editingLook = Store.customLooks[it.id] }) { detail = it }
             }
         }
     }
@@ -427,7 +437,8 @@ private fun CreatorList(edit: (CustomFighterSpec) -> Unit, open: (String) -> Uni
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CreatorEditor(app: AppState, spec: CustomFighterSpec, update: (CustomFighterSpec) -> Unit, close: () -> Unit) {
+private fun CreatorEditor(app: AppState, spec: CustomFighterSpec, look: LookSpec?, update: (CustomFighterSpec) -> Unit, setLook: (LookSpec?) -> Unit,
+                          close: () -> Unit) {
     fun set(f: CustomFighterSpec.() -> Unit) = update(spec.copy().apply(f))
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.fillMaxWidth().glass().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -472,6 +483,7 @@ private fun CreatorEditor(app: AppState, spec: CustomFighterSpec, update: (Custo
                 for (vic in Moves.victories) Chip(if (Lang.zh) vic.zh else vic.en, spec.victory == vic.id, { set { victory = vic.id } })
             }
         }
+        LookEditor(spec, look, setLook)
         val def: FighterDef = FighterRoster.make(spec)
         Column(Modifier.fillMaxWidth().glass().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SectionTitle(Lang.t("自动生成", "Generated"))
@@ -485,7 +497,7 @@ private fun CreatorEditor(app: AppState, spec: CustomFighterSpec, update: (Custo
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton(Lang.s("creator.save"), Modifier.weight(1f), primary = true) {
-                Store.saveSpec(spec)
+                Store.saveSpec(spec, look)
                 app.feedback.haptic(Feedback.Haptic.SUCCESS)
                 close()
             }
@@ -504,5 +516,88 @@ private fun Field(value: String, hint: String, onChange: (String) -> Unit) {
         if (value.isEmpty()) Text(hint, color = UI.text3, fontSize = 14.sp)
         BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = Color.White, fontSize = 14.sp), cursorBrush = SolidColor(UI.accent),
             modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Character creator: body, face, hair, outfit and colours (same controls as the iOS creator). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LookEditor(spec: CustomFighterSpec, look: LookSpec?, setLook: (LookSpec?) -> Unit) {
+    Column(Modifier.fillMaxWidth().glass().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(Lang.t("外观定制", "Look editor"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Chip(if (look == null) Lang.t("使用模板", "Template") else Lang.t("自定义", "Custom"), look != null, {
+                setLook(if (look == null) LookSpec.of(VisualRoster.byID(spec.lookTemplate).look.copy(aura = CoreVisuals.color(spec.element))) else null)
+            })
+        }
+        if (look == null) {
+            Text(Lang.t("打开自定义后可调整体型、脸型、发型、服装和配色", "Switch to Custom to edit body, face, hair, outfit and colours"), color = UI.text3, fontSize = 11.sp)
+            return@Column
+        }
+        var tab by remember { mutableStateOf(0) }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("creator.tab.body", "creator.tab.face", "creator.tab.hair", "creator.tab.outfit").forEachIndexed { i, k -> Chip(Lang.s(k), tab == i, { tab = i }) }
+        }
+        when (tab) {
+            0 -> {
+                LookSlider(Lang.s("creator.height"), look.height, 0.86, 1.14) { setLook(look.copy(height = it)) }
+                LookSlider(Lang.s("creator.bulk"), look.bulk, 0.8, 1.28) { setLook(look.copy(bulk = it)) }
+                Swatches(Lang.s("creator.skin"), Palette.skin, look.skin) { setLook(look.copy(skin = it)) }
+                Swatches(Lang.s("creator.aura"), Palette.aura, look.aura) { setLook(look.copy(aura = it)) }
+            }
+            1 -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip(Lang.t("自动", "Auto"), look.eyeShape < 0, { setLook(look.copy(eyeShape = -1)) })
+                    Chip(Lang.s("creator.eye.round"), look.eyeShape == 0, { setLook(look.copy(eyeShape = 0)) })
+                    Chip(Lang.s("creator.eye.sharp"), look.eyeShape == 1, { setLook(look.copy(eyeShape = 1)) })
+                }
+                LookSlider(Lang.s("creator.eyeSize"), look.eyeScale, 0.8, 1.3) { setLook(look.copy(eyeScale = it)) }
+                LookSlider(Lang.s("creator.eyeGap"), look.eyeGap, 0.86, 1.14) { setLook(look.copy(eyeGap = it)) }
+                LookSlider(Lang.s("creator.brow"), look.browTilt, -1.0, 1.0) { setLook(look.copy(browTilt = it)) }
+                LookSlider(Lang.s("creator.jaw"), look.jaw, 0.55, 1.45) { setLook(look.copy(jaw = it)) }
+                Swatches(Lang.s("creator.eyeColor"), Palette.eyes, look.eyes) { setLook(look.copy(eyes = it)) }
+            }
+            2 -> {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (i in 0 until Palette.hairStyles) Chip(Lang.s("creator.hair.$i"), look.hairStyle == i, { setLook(look.copy(hairStyle = i)) })
+                }
+                Swatches(Lang.s("creator.hairColor"), Palette.hair, look.hair) { setLook(look.copy(hair = it)) }
+            }
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (i in 0..2) Chip(Lang.s("creator.sleeve.$i"), look.sleeves == i, { setLook(look.copy(sleeves = i)) })
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip(Lang.s("creator.coat"), look.coat, { setLook(look.copy(coat = !look.coat)) })
+                    Chip(Lang.s("creator.scarf"), look.scarf, { setLook(look.copy(scarf = !look.scarf)) })
+                    Chip(Lang.s("creator.pads"), look.shoulderPads, { setLook(look.copy(shoulderPads = !look.shoulderPads)) })
+                    Chip(Lang.s("creator.gloves"), look.gloves, { setLook(look.copy(gloves = !look.gloves)) })
+                    Chip(Lang.s("creator.cape"), look.cape, { setLook(look.copy(cape = !look.cape)) })
+                    Chip(Lang.s("creator.headband"), look.headband, { setLook(look.copy(headband = !look.headband)) })
+                }
+                Swatches(Lang.s("creator.primary"), Palette.cloth, look.primary) { setLook(look.copy(primary = it)) }
+                Swatches(Lang.s("creator.secondary"), Palette.cloth, look.secondary) { setLook(look.copy(secondary = it)) }
+                Swatches(Lang.s("creator.accent"), Palette.cloth, look.accent) { setLook(look.copy(accent = it)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LookSlider(title: String, v: Double, lo: Double, hi: Double, set: (Double) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Color.White, fontSize = 12.sp, modifier = Modifier.width(72.dp))
+        androidx.compose.material3.Slider(v.toFloat(), { set(it.toDouble()) }, valueRange = lo.toFloat()..hi.toFloat(), modifier = Modifier.weight(1f),
+            colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = UI.accent, activeTrackColor = UI.accent))
+        Text("%.2f".format(v), color = UI.text2, fontSize = 11.sp, modifier = Modifier.width(40.dp))
+    }
+}
+
+@Composable
+private fun Swatches(title: String, colors: List<Int>, selected: Int, set: (Int) -> Unit) {
+    Text(title, color = UI.text2, fontSize = 11.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (c in colors) Box(Modifier.size(28.dp).clip(CircleShape).background(Color(0xFF000000.toInt() or c))
+            .border(if (c == selected) 3.dp else 1.dp, if (c == selected) UI.accent else Color(0x55FFFFFF), CircleShape).clickable { set(c) })
     }
 }

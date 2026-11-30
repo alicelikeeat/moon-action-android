@@ -68,6 +68,9 @@ object CoreVisuals {
     /** Look template for player-created fighters (set by the custom fighter store). */
     var aliases: Map<String, String> = emptyMap()
 
+    /** Fully customised looks of player-created fighters (character creator), by fighter id. */
+    var lookOverrides: Map<String, Look> = emptyMap()
+
     fun color(e: Element): Color4 = when (e) {
         Element.RED -> Color4.hex(0xFF5A4A)
         Element.YEL -> Color4.hex(0xF2C46D)
@@ -89,8 +92,8 @@ object CoreVisuals {
     fun visual(d: FighterDef): VisualDef {
         val custom = FighterRoster.isCustom(d.id)
         val base = VisualRoster.byID(if (custom) aliases[d.id] ?: "kai" else modelID[d.id] ?: "kai")
-        return base.copy(id = if (custom) d.id else base.id, nameEN = d.nameEN, nameZH = d.nameZH, titleEN = d.roleZH, titleZH = d.roleZH,
-            look = base.look.copy(aura = color(d.element)))
+        val look = (if (custom) lookOverrides[d.id] else null) ?: base.look.copy(aura = color(d.element))
+        return base.copy(id = if (custom) d.id else base.id, nameEN = d.nameEN, nameZH = d.nameZH, titleEN = d.roleZH, titleZH = d.roleZH, look = look)
     }
 
     /** Model id a core fighter is drawn with (imported models are keyed by it). */
