@@ -23,7 +23,7 @@ shot() {
 }
 shot home home 12
 shot battle battle 20
-shot battle2 battle 32
+shot battle2 battle 45
 shot viewer viewer 14
 shot hub hub 10
 shot creator creator 10

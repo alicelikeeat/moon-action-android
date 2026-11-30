@@ -65,6 +65,11 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     private var workSum = 0L
     private var workMax = 0L
     private var janks = 0
+    private var updSum = 0L
+    private var syncSum = 0L
+    private var renderSum = 0L
+    private var intervalSum = 0L
+    private var skipped = 0
 
     /** Post-processing (tone mapping, bloom, FXAA). Off for GPUs without float render targets. */
     var postProcessing: Boolean
@@ -150,6 +155,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
         if (st != null) {
             try { st.update(dt) } catch (t: Throwable) { android.util.Log.e("MoonAction", "stage update", t) }
         }
+        val tUpdate = System.nanoTime()
         onFrame?.invoke(dt)
         val sc = swapChain ?: return
         if (st != null) {
@@ -159,19 +165,25 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
             camera.setProjection(c.fov, aspect, c.near, c.far, Camera.Fov.VERTICAL)
             camera.lookAt(c.position.x, c.position.y, c.position.z, c.target.x, c.target.y, c.target.z, 0.0, 1.0, 0.0)
         } else sync.clear()
+        val tSync = System.nanoTime()
+        updSum += (tUpdate - workStart) / 1000; syncSum += (tSync - tUpdate) / 1000
         // Frame stats: main-thread work per frame (update + sync) and janks (frame interval > 25 ms).
         val work = (System.nanoTime() - workStart) / 1000
         workSum += work; workMax = maxOf(workMax, work)
         if (dt > 0.025) janks++
+        intervalSum += (dt * 1e6).toLong()
         if (++frames % 180 == 0L) {
             android.util.Log.i("MoonAction", "frame $frames ${width}x$height stage=${st?.javaClass?.simpleName} renderables=${fscene.renderableCount} " +
-                "pp=${view.isPostProcessingEnabled} work avg ${workSum / 180} µs max $workMax µs janks $janks/180")
-            workSum = 0; workMax = 0; janks = 0
+                "pp=${view.isPostProcessingEnabled} work avg ${workSum / 180} µs (update ${updSum / 180} sync ${syncSum / 180} render ${renderSum / 180}) " +
+                "max $workMax µs interval ${intervalSum / 180} µs janks $janks/180 skippedRender $skipped")
+            workSum = 0; workMax = 0; janks = 0; updSum = 0; syncSum = 0; renderSum = 0; intervalSum = 0; skipped = 0
         }
+        val tr = System.nanoTime()
         if (renderer.beginFrame(sc, frameTimeNanos)) {
             renderer.render(view)
             renderer.endFrame()
-        }
+        } else skipped++
+        renderSum += (System.nanoTime() - tr) / 1000
     }
 
     private fun applyLighting(s: Scene) {
