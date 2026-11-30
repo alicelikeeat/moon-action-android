@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
         }
         Store.init(this)
         host = FilamentHost(this)
+        if (intent?.getStringExtra("pp") == "off") host.postProcessing = false
         feedback = AppFeedback(this)
         setContent { MoonApp(host, feedback, intent?.getStringExtra("demo")) }
     }

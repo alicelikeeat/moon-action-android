@@ -61,6 +61,13 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     private var running = false
     private var lastSceneLighting: Scene? = null
 
+    private var frames = 0L
+
+    /** Post-processing (tone mapping, bloom, FXAA). Off for GPUs without float render targets. */
+    var postProcessing: Boolean
+        get() = view.isPostProcessingEnabled
+        set(v) { view.isPostProcessingEnabled = v }
+
     /** Current 3D content (null = black). */
     var stage: Stage3D? = null
     /** Called every frame after the stage updated (UI polling). */
@@ -148,6 +155,8 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
             camera.setProjection(c.fov, aspect, c.near, c.far, Camera.Fov.VERTICAL)
             camera.lookAt(c.position.x, c.position.y, c.position.z, c.target.x, c.target.y, c.target.z, 0.0, 1.0, 0.0)
         } else sync.clear()
+        if (++frames % 180 == 0L) android.util.Log.i("MoonAction", "frame $frames ${width}x$height stage=${st?.javaClass?.simpleName} " +
+            "renderables=${fscene.renderableCount} pp=${view.isPostProcessingEnabled} cam=${st?.scene?.camera?.position}")
         if (renderer.beginFrame(sc, frameTimeNanos)) {
             renderer.render(view)
             renderer.endFrame()

@@ -108,5 +108,5 @@ jobs:
             for f in out/shots/*.png out/shots/*.log; do [ -f "$f" ] && gh release upload "$TAG" "$f" --clobber; done
             gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release_body.md"
           else
-            gh release create "$TAG" out/MoonAction.apk out/shots/*.png --title "Moon Action Android ${VERSION}" --notes-file "$RUNNER_TEMP/release_body.md" --target "$GITHUB_SHA"
+            gh release create "$TAG" out/MoonAction.apk out/shots/*.png out/shots/*.log --title "Moon Action Android ${VERSION}" --notes-file "$RUNNER_TEMP/release_body.md" --target "$GITHUB_SHA"
           fi
