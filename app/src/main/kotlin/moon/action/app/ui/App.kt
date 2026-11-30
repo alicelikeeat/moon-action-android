@@ -78,7 +78,7 @@ fun MoonApp(host: FilamentHost, feedback: AppFeedback, demo: String? = null) {
             is Route.Viewer -> ViewerScreen(app, r.focus)
         }
     }
-    BackHandler(enabled = app.route != Route.Home) {
+    BackHandler(enabled = app.route != Route.Home && app.route !is Route.Battle) {
         app.go(if (app.route is Route.Result) Route.Hub() else Route.Home)
     }
 }

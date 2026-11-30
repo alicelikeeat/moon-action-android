@@ -108,7 +108,7 @@ fun HomeScreen(app: AppState) {
                 GlassButton(Lang.s("home.cheats"), Modifier.weight(1f), tint = if (Cheats.anyOn) Color(0xFFC49BFF) else null, size = 13.sp) { cheats = true }
                 GlassButton(Lang.s("home.help"), Modifier.weight(1f), Icons.Filled.HelpOutline, size = 13.sp) { help = true }
             }
-            Text(Lang.s("home.footer") + "  ·  Android 1.0.0", color = UI.text3, fontSize = 9.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            Text(Lang.s("home.footer") + "  ·  Android 1.0.1", color = UI.text3, fontSize = 9.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
         if (help) Modal({ help = false }) { HelpContent { help = false } }
         if (cheats) Modal({ cheats = false }) { CheatsContent(app) { cheats = false } }

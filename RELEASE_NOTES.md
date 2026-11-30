@@ -1,4 +1,10 @@
-# Moon Action Android 1.0.0
+# Moon Action Android 1.0.1
+
+- 修复：部分 GPU 上导入 / 内置 3D 模型（塞拉、岚）启动即崩溃。导入模型改用游戏自己的卡通材质，更轻、风格统一。
+- Fix: crash on launch on some GPUs with the bundled / imported 3D models (Sera, Lan). Imported models now use the game's own cel material — lighter and consistent with the toon look.
+- 战斗中返回键改为暂停。 / The back button pauses a battle.
+
+## 1.0.0
 
 **中文**
 - 安卓版首发：全部用 Kotlin 重写（规则引擎 + 3D 表现 + 界面）。

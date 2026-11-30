@@ -221,6 +221,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
     private inner class ModelBindingImpl(node: Node, val r: Renderable.Model) : Binding() {
         var asset: FilamentAsset? = null
         var joints = IntArray(0)
+        var look: GltfLook? = null
 
         init {
             load(r.binding)
@@ -241,6 +242,8 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 }
                 resourceLoader.loadResources(a)
                 a.releaseSourceData()
+                // Draw with the game's cel material (gltfio ubershaders are heavy and fail on some GPUs).
+                look = GltfLook(engine, mats, textures.get(moon.action.game.scene.Tex.NONE)).also { it.apply(a, it.parse(bytes, r.path)) }
                 fscene.addEntities(a.entities)
                 asset = a
                 val tm = engine.transformManager
@@ -309,6 +312,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 fscene.removeEntities(it.entities)
                 assetLoader.destroyAsset(it)
             }
+            look?.destroy()
             EntityManager.get().destroy(entity)
         }
     }
