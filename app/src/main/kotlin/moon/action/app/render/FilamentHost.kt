@@ -62,6 +62,9 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     private var lastSceneLighting: Scene? = null
 
     private var frames = 0L
+    private var workSum = 0L
+    private var workMax = 0L
+    private var janks = 0
 
     /** Post-processing (tone mapping, bloom, FXAA). Off for GPUs without float render targets. */
     var postProcessing: Boolean
@@ -140,6 +143,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
         Choreographer.getInstance().postFrameCallback(this)
+        val workStart = System.nanoTime()
         val dt = if (lastFrame == 0L) 1.0 / 60 else ((frameTimeNanos - lastFrame) / 1e9).coerceIn(0.0, 0.1)
         lastFrame = frameTimeNanos
         val st = stage
@@ -155,8 +159,15 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
             camera.setProjection(c.fov, aspect, c.near, c.far, Camera.Fov.VERTICAL)
             camera.lookAt(c.position.x, c.position.y, c.position.z, c.target.x, c.target.y, c.target.z, 0.0, 1.0, 0.0)
         } else sync.clear()
-        if (++frames % 180 == 0L) android.util.Log.i("MoonAction", "frame $frames ${width}x$height stage=${st?.javaClass?.simpleName} " +
-            "renderables=${fscene.renderableCount} pp=${view.isPostProcessingEnabled} cam=${st?.scene?.camera?.position}")
+        // Frame stats: main-thread work per frame (update + sync) and janks (frame interval > 25 ms).
+        val work = (System.nanoTime() - workStart) / 1000
+        workSum += work; workMax = maxOf(workMax, work)
+        if (dt > 0.025) janks++
+        if (++frames % 180 == 0L) {
+            android.util.Log.i("MoonAction", "frame $frames ${width}x$height stage=${st?.javaClass?.simpleName} renderables=${fscene.renderableCount} " +
+                "pp=${view.isPostProcessingEnabled} work avg ${workSum / 180} µs max $workMax µs janks $janks/180")
+            workSum = 0; workMax = 0; janks = 0
+        }
         if (renderer.beginFrame(sc, frameTimeNanos)) {
             renderer.render(view)
             renderer.endFrame()
