@@ -256,6 +256,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 look = lk
                 val rm = engine.renderableManager
                 for (p in m.parts) {
+                    // Textures are uploaded top row first, which matches glTF's top-left UV origin: no flip needed.
                     val dm = DynamicMesh(engine, p.vertexCount, p.uvs, listOf(p.indices))
                     meshesOut += dm
                     val e = EntityManager.get().create()

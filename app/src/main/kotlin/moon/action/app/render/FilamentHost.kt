@@ -78,7 +78,7 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
     init {
         view.scene = fscene
         view.camera = camera
-        view.isPostProcessingEnabled = true
+        view.isPostProcessingEnabled = GlProbe.caps.floatTargets
         view.antiAliasing = View.AntiAliasing.FXAA
         view.bloomOptions = view.bloomOptions.apply { enabled = true; strength = 0.12f; threshold = true }
         view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)

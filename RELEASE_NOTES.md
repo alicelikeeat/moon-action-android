@@ -2,6 +2,7 @@
 
 - 修复：启动即崩溃（部分 GLES 驱动 / 模拟器无法编译 Filament 的 GPU 蒙皮着色器）。角色骨骼动画改为 CPU 蒙皮，所有设备通用。
 - Fix: crash on launch (some GLES drivers / emulators cannot link Filament's GPU skinning shaders). Character skinning now runs on the CPU and works on every device.
+- 修复：不支持浮点渲染目标的 GPU（如模拟器）上 3D 画面全白 / 全黑——自动关闭后期处理。 / Fix: blank white / black 3D view on GPUs without float render targets (e.g. emulators) — post-processing turns off automatically.
 - 导入模型改用自研 glTF 读取器（不再依赖 gltfio），安装包更小。 / Imported models load through a built-in glTF reader (gltfio removed), so the APK is smaller.
 
 ## 1.0.1

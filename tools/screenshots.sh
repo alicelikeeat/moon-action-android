@@ -22,10 +22,8 @@ shot() {
   echo "--- $name"; grep -E "Filament|MoonAction|FATAL|AndroidRuntime|E/|W/" "$OUT/$name.log" | grep -v "^== " | head -60
 }
 shot home home 12
-shot home_nopp home 12 "--es pp off"
 shot battle battle 20
 shot battle2 battle 32
-shot battle_nopp battle 20 "--es pp off"
 shot viewer viewer 14
 shot hub hub 10
 shot creator creator 10
