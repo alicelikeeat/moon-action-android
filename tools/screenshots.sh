@@ -17,7 +17,7 @@ shot() {
     echo "== crash buffer:"; adb logcat -b crash -d 2>&1
     local pid; pid=$(adb shell pidof moon.action.android | tr -d '\r')
     echo "== app log (pid $pid):"
-    if [ -n "$pid" ]; then adb logcat -d --pid="$pid" 2>&1 | tail -300; else adb logcat -d 2>&1 | grep -iE 'moon|filament|AndroidRuntime|FATAL' | tail -200; fi
+    if [ -n "$pid" ]; then adb logcat -d --pid="$pid" 2>&1 | grep -vE "CCodec|ReflectedParam|Codec2|MediaCodec|BufferPool|C2" | tail -300; else adb logcat -d 2>&1 | grep -iE 'moon|filament|AndroidRuntime|FATAL' | tail -200; fi
   } > "$OUT/$name.log" 2>&1
   echo "--- $name"; grep -E "Filament|MoonAction|FATAL|AndroidRuntime|E/|W/" "$OUT/$name.log" | grep -v "^== " | head -60
 }
@@ -27,4 +27,5 @@ shot battle2 battle 32
 shot viewer viewer 14
 shot hub hub 10
 shot creator creator 10
+shot home_warm home 12
 ls -la "$OUT"

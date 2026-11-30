@@ -238,23 +238,19 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         var visible = true
         var posedOnce = false
 
+        /** Parsing happens on a worker thread (large models take a while); GPU objects are created on the main thread. */
+        val pending: java.util.concurrent.Future<GltfModel?> = loader.submit<GltfModel?> { parseCached(r.path) }
+
         init {
-            load(r.binding)
             update(node)
         }
 
-        private fun load(b: ModelBinding) {
+        private fun finishLoad(b: ModelBinding) {
             try {
-                val bytes = readModel(r.path) ?: run { b.failed = true; return }
-                val dir = File(r.path).parent ?: ""
-                val m = GltfModel.parse(bytes) { uri ->
-                    val f = File(dir, uri)
-                    if (f.exists()) f.readBytes() else readModel(File(dir, uri).path)
-                }
+                val m = pending.get() ?: run { b.failed = true; return }
                 if (m.parts.isEmpty()) { b.failed = true; return }
                 val lk = GltfLook(engine, mats, textures.get(moon.action.game.scene.Tex.NONE))
                 look = lk
-                val rm = engine.renderableManager
                 for (p in m.parts) {
                     // Textures are uploaded top row first, which matches glTF's top-left UV origin: no flip needed.
                     val dm = DynamicMesh(engine, p.vertexCount, p.uvs, listOf(p.indices))
@@ -277,7 +273,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
                 b.jointNames = m.nodeNames
                 b.jointParents = m.parents
                 b.restTranslation = m.restT; b.restRotation = m.restR; b.restScale = m.restS
-                val (mn, mx) = m.bounds()
+                val (mn, mx) = boundsOf(r.path, m)
                 b.boundsMin = mn; b.boundsMax = mx
                 b.loaded = true
             } catch (t: Throwable) {
@@ -287,6 +283,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         }
 
         fun update(node: Node) {
+            if (model == null && !r.binding.failed && pending.isDone) finishLoad(r.binding)
             val m = model ?: return
             val hidden = node.worldHidden || node.worldOpacity <= 0.01
             val rm = engine.renderableManager
@@ -313,6 +310,7 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
         }
 
         override fun destroy() {
+            pending.cancel(false)
             for (e in partEntities) {
                 fscene.removeEntity(e)
                 engine.destroyEntity(e)
@@ -323,6 +321,30 @@ class SceneSync(private val engine: Engine, private val fscene: FScene, private 
             EntityManager.get().destroy(entity)
         }
     }
+
+    private val loader = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "model-loader").apply { isDaemon = true } }
+    private val parsed = object : LinkedHashMap<String, Pair<GltfModel, Pair<Vec3, Vec3>>>(8, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Pair<GltfModel, Pair<Vec3, Vec3>>>?) = size > 4
+    }
+
+    /** Parse (and cache) a model file; runs on [loader]. */
+    private fun cacheKey(path: String) = File(path).let { f -> if (f.exists()) "$path@${f.lastModified()}:${f.length()}" else path }
+
+    private fun parseCached(path: String): GltfModel? {
+        val key = cacheKey(path)
+        synchronized(parsed) { parsed[key]?.let { return it.first } }
+        val bytes = readModel(path) ?: return null
+        val dir = File(path).parent ?: ""
+        val m = GltfModel.parse(bytes) { uri ->
+            val f = File(dir, uri)
+            if (f.exists()) f.readBytes() else readModel(File(dir, uri).path)
+        }
+        val bounds = m.bounds()
+        synchronized(parsed) { parsed[key] = m to bounds }
+        return m
+    }
+
+    private fun boundsOf(path: String, m: GltfModel): Pair<Vec3, Vec3> = synchronized(parsed) { parsed.values.firstOrNull { it.first === m }?.second } ?: m.bounds()
 
     private val bindings = HashMap<Node, Binding>()
     private var frame = 0L
