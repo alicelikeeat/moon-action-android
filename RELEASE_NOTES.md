@@ -6,6 +6,9 @@
 - 描边外壳复用角色本体的蒙皮结果，CPU 蒙皮工作量减半；姿势未变时跳过蒙皮与上传。 / Outline hulls reuse the body's skinning (half the CPU skinning); unchanged poses skip skinning and upload.
 - 残影拖尾改为一次性快照，三个残影共享一份网格（之前每个残影都完整克隆并逐帧蒙皮）。 / Ghost trails use one shared snapshot instead of three fully skinned clones.
 - 角色网格缓存并在后台预构建：进入战斗不再卡顿。 / Fighter meshes are cached and prebuilt in the background, so entering a battle no longer freezes.
+- 大模型（导入角色）的蒙皮与切线计算分摊到多核并行。 / Skinning and tangent work for big (imported) models runs in parallel on several cores.
+- 自适应画质：GPU 跟不上时自动降低渲染分辨率（最低 60%）；帧率持续偏低时自动减少粒子数量，恢复后回升。 / Adaptive quality: render resolution drops automatically (down to 60 %) when the GPU falls behind; particle density drops while the frame rate stays low and comes back when it recovers.
+- 内置 ART 基线配置文件：游戏代码提前编译，首几局不再因 JIT 预热而卡顿。 / Bundled ART baseline profile: game code is compiled ahead of time, so the first battles don't stutter while the JIT warms up.
 - 修复粒子上传缓冲区与渲染线程的竞争（偶发闪烁）。 / Fixed a race between particle upload buffers and the render thread (occasional flicker).
 
 ## 1.0.2

@@ -91,6 +91,10 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
         view.bloomOptions = view.bloomOptions.apply { enabled = true; strength = 0.12f; threshold = true }
         view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)
         view.setShadowingEnabled(false)
+        // GPU-bound devices: Filament lowers the render resolution (down to 60 %) when frames run late and upscales.
+        view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
+            enabled = true; homogeneousScaling = true; minScale = 0.6f; maxScale = 1f; quality = View.QualityLevel.MEDIUM
+        }
         camera.setExposure(1f, 1.2f, 100f)
         renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = floatArrayOf(0f, 0f, 0f, 1f) }
         LightManager.Builder(LightManager.Type.DIRECTIONAL).color(1f, 1f, 1f).intensity(3.14f).direction(0f, -1f, 0.5f).castShadows(false)
@@ -175,7 +179,15 @@ class FilamentHost(private val context: Context) : Choreographer.FrameCallback {
         if (++frames % 180 == 0L) {
             android.util.Log.i("MoonAction", "frame $frames ${width}x$height stage=${st?.javaClass?.simpleName} renderables=${fscene.renderableCount} " +
                 "pp=${view.isPostProcessingEnabled} work avg ${workSum / 180} µs (update ${updSum / 180} sync ${syncSum / 180} render ${renderSum / 180}) " +
-                "max $workMax µs interval ${intervalSum / 180} µs janks $janks/180 skippedRender $skipped")
+                "max $workMax µs interval ${intervalSum / 180} µs janks $janks/180 skippedRender $skipped particles ${"%.2f".format(moon.action.game.scene.ParticleSettings.density)}")
+            // Adaptive quality: fewer particles while the frame rate stays low (< ~40 fps), back up when it recovers.
+            val avgInterval = intervalSum / 180
+            val pd = moon.action.game.scene.ParticleSettings.density
+            moon.action.game.scene.ParticleSettings.density = when {
+                avgInterval > 25_000 -> maxOf(0.35, pd * 0.7)
+                avgInterval < 18_500 -> minOf(1.0, pd * 1.25)
+                else -> pd
+            }
             workSum = 0; workMax = 0; janks = 0; updSum = 0; syncSum = 0; renderSum = 0; intervalSum = 0; skipped = 0
         }
         val tr = System.nanoTime()

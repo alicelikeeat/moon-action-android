@@ -1,0 +1,10 @@
+# ART baseline profile: precompile the game's per-frame code paths (rules engine, scene graph, animation, skinning,
+# rendering sync and battle UI) so the first battles don't stutter while the JIT warms up.
+HSPLmoon/action/core/**->**(**)**
+HSPLmoon/action/game/**->**(**)**
+HSPLmoon/action/app/**->**(**)**
+HSPLcom/google/android/filament/**->**(**)**
+Lmoon/action/core/**;
+Lmoon/action/game/**;
+Lmoon/action/app/**;
+Lcom/google/android/filament/**;

@@ -156,7 +156,7 @@ class ParticleSystem(
         }
         lastOrigin = origin
         if (emitting && !node.worldHidden) {
-            carry += birthRate * dt
+            carry += birthRate * dt * ParticleSettings.density
             var n = carry.toInt()
             carry -= n
             n = min(n, maxParticles - particles.size)
@@ -230,5 +230,7 @@ class ParticleSystem(
 /** Player setting: particle effects on / off (sparks, smoke, dust, auras, embers). */
 object ParticleSettings {
     @Volatile var enabled = true
+    /** Emission multiplier (0…1) lowered automatically on devices that can't hold the frame rate. */
+    @Volatile var density = 1.0
     var onChange: (() -> Unit)? = null
 }
